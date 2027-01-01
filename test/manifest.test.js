@@ -1,204 +1,238 @@
-// -----------------------------------------------------------------------------
-// Consistency checks between `gladys-assistant-integration.json` and the code.
-// The manifest is validated by the store indexer, but nothing there can know
-// which handlers the code actually registers — these tests keep both in sync.
-// -----------------------------------------------------------------------------
+// The manifest is the contract with Gladys and the store: these tests tie it to
+// the code. They also guard the texts (UTF-8 without BOM, mojibake or control
+// bytes, no claim of an encryption), the versions (agreeing, never written in
+// the code or a test) and the attribution UK-AIR asks for.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { DEVICE_BLUEPRINTS, SCENE_TRIGGER_KEYS } from '../src/devices/index.js';
-import { SCENE_ACTIONS } from '../src/scenes.js';
-import { WIDGETS } from '../src/widgets.js';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createFakeGladys } from '@gladysassistant/integration-sdk/testing';
 import { DEFAULT_CONFIG } from '../src/config.js';
+import {
+  ACTIONS,
+  FORECAST,
+  MAX_PLACES,
+  MAX_STATIONS,
+  PLACE,
+  STATION,
+  TRIGGERS,
+  USER_AGENT,
+} from '../src/constants.js';
+import { deviceOf } from '../src/devices.js';
+import { BANDS } from '../src/feeds.js';
+import { attribution } from '../src/i18n.js';
 
-const manifest = JSON.parse(
-  await readFile(new URL('../gladys-assistant-integration.json', import.meta.url), 'utf8'),
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const read = (path) => readFileSync(join(ROOT, path), 'utf8');
+const manifest = JSON.parse(read('gladys-assistant-integration.json'));
+const pkg = JSON.parse(read('package.json'));
+const lock = JSON.parse(read('package-lock.json'));
+const index = read('index.js');
+
+const SKIP = new Set(['node_modules', '.git']);
+const TEXT = /\.(js|mjs|json|md|yml|yaml)$|^(Dockerfile|LICENSE|\.\w+ignore)$/;
+function textFiles(dir = ROOT) {
+  const files = [];
+  for (const name of readdirSync(dir)) {
+    if (SKIP.has(name)) continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) files.push(...textFiles(path));
+    else if (TEXT.test(name)) files.push(path);
+  }
+  return files;
+}
+
+function* texts(node, path = '') {
+  if (Array.isArray(node)) {
+    for (const [i, item] of node.entries()) yield* texts(item, `${path}[${i}]`);
+  } else if (node && typeof node === 'object') {
+    if ('en' in node || 'fr' in node) {
+      yield [path, node];
+      return;
+    }
+    for (const [key, value] of Object.entries(node)) yield* texts(value, `${path}.${key}`);
+  }
+}
+
+// Built from strings: the characters stay out of the source.
+const c = (...codes) => String.fromCharCode(...codes);
+const MOJIBAKE = new RegExp(
+  `${c(0xc3)}[${c(0x80)}-${c(0xbf)}]|${c(0xe2, 0x20ac)}|${c(0xc2)}[${c(0xa0)}-${c(0xbf)}]|${c(0xfffd)}`,
 );
-const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const CONTROL = [...Array(32).keys(), 127].filter((code) => ![9, 10, 13].includes(code));
 
-// Every list of form fields the manifest can declare (same field grammar).
-const allFields = [
-  ...(manifest.config_schema ?? []),
-  ...(manifest.contact_schema ?? []),
-  ...[
-    ...(manifest.actions ?? []),
-    ...(manifest.scene_triggers ?? []),
-    ...(manifest.scene_actions ?? []),
-  ].flatMap((item) => item.fields ?? []),
-  ...(manifest.widgets ?? []).flatMap((widget) => widget.settings ?? []),
-];
+test('every text file is UTF-8 without BOM, mojibake nor control bytes', () => {
+  const files = textFiles();
+  assert.ok(files.length > 20);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const file of files) {
+    const name = relative(ROOT, file);
+    const bytes = readFileSync(file);
+    const text = decoder.decode(bytes);
+    assert.ok(!(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf), `${name}: BOM`);
+    assert.doesNotMatch(text, MOJIBAKE, `${name}: mojibake`);
+    assert.ok(![...text].some((c) => CONTROL.includes(c.charCodeAt(0))), `${name}: control byte`);
+  }
+  assert.match(read('docs/fr.md'), /é/);
+  assert.match(
+    manifest.config_schema[0].description.fr,
+    /Connecteur non officiel, sans lien avec Defra ni Ricardo, ni approuvé/,
+  );
+});
 
-// Actions registered outside the blueprints (see index.js).
-const REGISTRY_LEVEL_ACTIONS = ['identify'];
+test('no text claims an encryption', () => {
+  for (const file of textFiles()) {
+    const name = relative(ROOT, file);
+    if (name === 'LICENSE' || name.startsWith('test/')) continue;
+    assert.doesNotMatch(read(name), /\bchiffr(é|e(ment|r)\b)|\bencrypt|\bcrypté/i, name);
+  }
+});
 
-// Manifest fields older Gladys releases reject as unknown, with the first
-// release accepting them. The store validator refuses a manifest whose
-// `gladys_version` minimum is lower: these tests catch it before a release.
-const CAPABILITY_FIELDS = ['scene_triggers', 'scene_actions', 'widgets'];
-const CAPABILITY_MIN_GLADYS_VERSION = [5, 1, 0];
-const CATEGORIES_MIN_GLADYS_VERSION = [4, 86, 0];
+test('the four versions agree, as semver, and are read rather than written', () => {
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(manifest.docker_image, `ghcr.io/lm1lc3n7/${pkg.name}:${pkg.version}`);
+  assert.equal(USER_AGENT, `${pkg.name}/${pkg.version} (+https://github.com/LM1LC3N7/${pkg.name})`);
+  for (const file of textFiles(join(ROOT, 'src'))) {
+    assert.ok(!readFileSync(file, 'utf8').includes(`'${pkg.version}'`), relative(ROOT, file));
+  }
+  assert.match(pkg.scripts.test, /--test-timeout=/);
+});
 
-const keysOf = (list) => (list ?? []).map((entry) => entry.key);
-
-// Minimum version of the manifest `gladys_version` range, e.g. [5, 1, 0].
-function minGladysVersion() {
-  const match = manifest.gladys_version.match(/>=\s*(\d+)\.(\d+)\.(\d+)/);
-  assert.ok(match, 'gladys_version must declare a minimum version');
-  return match.slice(1).map(Number);
-}
-
-function isAtLeast(version, required) {
-  for (let i = 0; i < required.length; i += 1) {
-    if (version[i] !== required[i]) {
-      return version[i] > required[i];
+test('the store basics', () => {
+  assert.equal(manifest.manifest_version, 1);
+  assert.equal(manifest.type, 'device');
+  assert.match(manifest.gladys_version, /^>=5\.3\.\d+$/);
+  assert.deepEqual(manifest.categories, ['environment']);
+  assert.deepEqual(manifest.countries, ['GB']);
+  assert.equal(manifest.keywords, undefined);
+  assert.equal(manifest.location, true);
+  assert.ok(manifest.name.length <= 30, manifest.name);
+  for (const lang of ['en', 'fr']) {
+    const length = manifest.description[lang].length;
+    assert.ok(length >= 10 && length <= 100, `description.${lang}: ${length} characters`);
+    assert.ok(read(`docs/${lang}.md`).length >= 300);
+  }
+  assert.match(manifest.description.en, /Unofficial/);
+  assert.match(manifest.description.fr, /non officiel/);
+  assert.match(read('docs/en.md'), /never been tested/i);
+  assert.match(read('docs/fr.md'), /jamais\sété\stesté/i);
+  for (const section of manifest.config_schema.filter((f) => f.type === 'section')) {
+    assert.ok(!(section.key in DEFAULT_CONFIG));
+    for (const lang of ['en', 'fr']) {
+      assert.ok(section.description[lang].length <= 1000, `${section.key}.${lang} too long`);
     }
-  }
-  return true;
-}
-
-test('every manifest action has a registered handler', () => {
-  const handled = new Set([
-    ...DEVICE_BLUEPRINTS.flatMap((bp) => Object.keys(bp.actions ?? {})),
-    ...REGISTRY_LEVEL_ACTIONS,
-  ]);
-  for (const action of manifest.actions ?? []) {
-    assert.ok(handled.has(action.key), `manifest action "${action.key}" has no handler`);
+    for (const link of section.links ?? []) assert.match(link.url, /^https:\/\//);
   }
 });
 
-test('declaring catalog categories requires Gladys >= 4.86.0', () => {
-  // The store vocabulary itself is checked by the store validator (unknown
-  // keys are dropped with a warning there) — what this test pins is the
-  // coupling rule: older cores reject any unknown manifest field, so a
-  // manifest declaring `categories` must not claim compatibility below the
-  // first release that accepts it.
-  assert.ok(manifest.categories.length >= 1 && manifest.categories.length <= 3);
-  assert.ok(
-    isAtLeast(minGladysVersion(), CATEGORIES_MIN_GLADYS_VERSION),
-    `categories requires gladys_version >= 4.86.0, got "${manifest.gladys_version}"`,
-  );
-});
-
-test('declaring scene triggers, scene actions or widgets requires Gladys >= 5.1.0', () => {
-  const declared = CAPABILITY_FIELDS.filter((field) => manifest[field] !== undefined);
-  assert.ok(declared.length > 0, 'the template demonstrates the capability fields');
-  assert.ok(
-    isAtLeast(minGladysVersion(), CAPABILITY_MIN_GLADYS_VERSION),
-    `${declared.join(', ')} requires gladys_version >= 5.1.0, got "${manifest.gladys_version}"`,
-  );
-});
-
-test('every scene_actions key has an onSceneAction handler, and vice versa', () => {
-  const declared = keysOf(manifest.scene_actions);
-  for (const key of declared) {
-    assert.equal(typeof SCENE_ACTIONS[key], 'function', `scene action "${key}" has no handler`);
+test('the attribution of UK-AIR, the line of its RSS files and the licence, everywhere the data is', () => {
+  const exact =
+    /© Crown \d{4} copyright Defra via uk-air\.defra\.gov\.uk, licenced under the Open Government\s+Licence \(OGL\)/;
+  for (const where of [
+    manifest.config_schema[0].description.en,
+    manifest.config_schema[0].description.fr,
+    attribution(Date.UTC(2028, 5, 1)).en,
+    attribution(Date.UTC(2028, 5, 1)).fr,
+    read('README.md'),
+    read('docs/en.md'),
+    read('docs/fr.md'),
+    read('THIRD_PARTY_NOTICES.md'),
+  ]) {
+    assert.match(where, exact);
+    assert.match(where, /\(c\) Ricardo-AEA/);
   }
-  for (const key of Object.keys(SCENE_ACTIONS)) {
-    assert.ok(declared.includes(key), `handler "${key}" is not declared in scene_actions`);
+  assert.match(attribution(Date.UTC(2028, 5, 1)).en, /Crown 2028/, 'the current year');
+  const licence = 'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/';
+  assert.ok(manifest.config_schema[0].links.some((l) => l.url === licence));
+  for (const doc of ['README.md', 'docs/en.md', 'docs/fr.md', 'THIRD_PARTY_NOTICES.md']) {
+    assert.ok(read(doc).includes(licence), doc);
   }
 });
 
-test('every widgets key has an onWidgetGet handler, and vice versa', () => {
-  const declared = keysOf(manifest.widgets);
-  for (const key of declared) {
-    assert.equal(typeof WIDGETS[key]?.get, 'function', `widget "${key}" has no content handler`);
-  }
-  for (const key of Object.keys(WIDGETS)) {
-    assert.ok(declared.includes(key), `widget "${key}" is not declared in widgets`);
+test('no mark of Defra nor Ricardo in the displayed name', () => {
+  const mark = /Defra|Ricardo|Crown/i;
+  assert.doesNotMatch(manifest.name, mark);
+  assert.doesNotMatch(`${manifest.description.en} ${manifest.description.fr}`, mark);
+});
+
+test('the license and the notices ship with the image, without any name in LICENSE', () => {
+  const license = read('LICENSE');
+  assert.match(license, /Apache License/);
+  assert.match(license, /Copyright \[yyyy\] \[name of copyright owner\]/);
+  assert.doesNotMatch(license, /Louis|lmilcent|LM1LC3N7/i);
+  assert.equal(pkg.license, 'Apache-2.0');
+  const notices = read('THIRD_PARTY_NOTICES.md');
+  assert.match(notices, /Open Government Licence/);
+  assert.match(notices, /gladys-testkit/);
+  const dockerfile = read('Dockerfile');
+  assert.match(dockerfile, /COPY .*LICENSE/);
+  assert.match(dockerfile, /COPY .*THIRD_PARTY_NOTICES\.md/);
+});
+
+test('every text is bilingual', () => {
+  for (const [path, text] of texts(manifest)) {
+    assert.ok(text.en?.trim() && text.fr?.trim(), `${path} needs en and fr`);
   }
 });
 
-test('every scene trigger the code fires is declared in scene_triggers, and vice versa', () => {
-  // An undeclared key is a 404 on publishSceneEvent; a declared key nobody
-  // fires is a dead card in the scene editor.
-  const declared = keysOf(manifest.scene_triggers);
-  for (const key of SCENE_TRIGGER_KEYS) {
-    assert.ok(declared.includes(key), `trigger "${key}" is fired but not declared`);
+test('the configuration matches the code; no secret, no gladys_ key', () => {
+  const fields = Object.fromEntries(manifest.config_schema.map((f) => [f.key, f]));
+  for (const [key, value] of Object.entries(DEFAULT_CONFIG)) {
+    assert.equal(fields[key]?.default, value, key);
   }
-  for (const key of declared) {
-    assert.ok(SCENE_TRIGGER_KEYS.includes(key), `trigger "${key}" is declared but never fired`);
-  }
-});
-
-test('config_schema defaults stay consistent with DEFAULT_CONFIG', () => {
   for (const field of manifest.config_schema) {
-    if (field.default !== undefined) {
-      assert.equal(
-        DEFAULT_CONFIG[field.key],
-        field.default,
-        `DEFAULT_CONFIG.${field.key} must match the manifest default`,
-      );
-    }
+    assert.ok(!field.key.startsWith('gladys_'), field.key);
+    assert.notEqual(field.type, 'secret');
+    if (field.default !== undefined) assert.equal(DEFAULT_CONFIG[field.key], field.default);
+  }
+  for (const lang of ['en', 'fr']) {
+    assert.match(fields.stations.description[lang], new RegExp(`\\b${MAX_STATIONS}\\b`));
+    assert.match(fields.forecast_places.description[lang], new RegExp(`\\b${MAX_PLACES}\\b`));
   }
 });
 
-test('section fields are purely presentational', () => {
-  const sections = manifest.config_schema.filter((f) => f.type === 'section');
-  assert.ok(sections.length > 0, 'the template demonstrates at least one section block');
-  for (const section of sections) {
-    // A section stores NO value: declaring `required`, `default` or
-    // `placeholder` on it rejects the manifest, and its key must never leak
-    // into the config the code manipulates.
-    assert.equal(section.required, undefined, `section "${section.key}" must not be required`);
-    assert.equal(section.default, undefined, `section "${section.key}" must not have a default`);
-    assert.equal(
-      section.placeholder,
-      undefined,
-      `section "${section.key}" must not have a placeholder`,
+test('the keys of the manifest are the keys of the code', () => {
+  assert.deepEqual(manifest.actions.map((a) => a.key).sort(), Object.values(ACTIONS).sort());
+  for (const name of Object.keys(ACTIONS)) assert.ok(index.includes(`onAction(ACTIONS.${name},`));
+  for (const action of manifest.actions) assert.ok(action.timeout_seconds <= 120);
+  const triggers = manifest.scene_triggers;
+  assert.deepEqual(triggers.map((e) => e.key).sort(), Object.values(TRIGGERS).sort());
+  for (const trigger of triggers) {
+    const level = trigger.fields.find((f) => f.key === 'level');
+    assert.deepEqual(
+      level.options.map((o) => o.value),
+      BANDS.slice(1).map((b) => b.key),
     );
-    assert.ok(section.label?.en, `section "${section.key}" needs an English label`);
-    assert.ok(
-      !(section.key in DEFAULT_CONFIG),
-      `section "${section.key}" stores no value and must not appear in DEFAULT_CONFIG`,
-    );
-    for (const link of section.links ?? []) {
-      assert.match(link.url, /^https:\/\//, 'section links must be https');
-    }
+    assert.ok(trigger.fields.every((f) => !f.required));
   }
+  assert.equal(manifest.scene_actions, undefined);
+  assert.equal(manifest.widgets, undefined);
 });
 
-test('dynamic selects declare a source and no static options', () => {
-  const dynamicSelects = allFields.filter((f) => f.source !== undefined);
-  assert.ok(dynamicSelects.length > 0, 'the template demonstrates a dynamic select');
-  for (const field of dynamicSelects) {
-    assert.equal(field.source, 'devices', 'the only core-defined source in V1 is "devices"');
-    assert.equal(
-      field.options,
-      undefined,
-      `field "${field.key}": declaring source and options together rejects the manifest`,
-    );
-  }
-});
-
-test('the manifest version is the package version, and the image is tagged with it', () => {
-  // The Release workflow writes all three: a mismatch means one was edited by
-  // hand, and Gladys would offer a version whose image is another one.
-  assert.equal(manifest.version, pkg.version, 'manifest version must match package.json');
-  assert.ok(
-    manifest.docker_image.endsWith(`:${manifest.version}`),
-    `docker_image must be tagged :${manifest.version}, got "${manifest.docker_image}"`,
+test('every feature: read-only, a category of the core, every NOT NULL field, no option', () => {
+  const gladys = createFakeGladys({ selector: 'uk-air' });
+  const features = [STATION, PLACE].flatMap(
+    (type) => deviceOf(gladys, { type, key: 'york', name: 'York' }).features,
   );
-});
-
-test('the catalog description holds 10 to 100 characters per language', () => {
-  // A store rule (the catalog card is short): a longer text rejects the
-  // manifest.
-  assert.ok(manifest.description.en, 'the description needs an English text');
-  for (const [lang, text] of Object.entries(manifest.description)) {
+  assert.equal(features.length, 9);
+  assert.equal(new Set(features.map((f) => f.external_id)).size, 9);
+  assert.equal(new Set(features.map((f) => f.name)).size, 9);
+  for (const feature of features) {
     assert.ok(
-      text.length >= 10 && text.length <= 100,
-      `description.${lang} has ${text.length} characters (10 to 100 allowed)`,
+      ['airquality-sensor/aqi', 'text/text'].includes(`${feature.category}/${feature.type}`),
     );
+    // The unit of the category is the US AQI: this index is another scale.
+    assert.equal(feature.unit, undefined);
+    assert.equal(feature.read_only, true);
+    assert.equal(feature.supported_options, undefined);
+    for (const key of ['name', 'min', 'max', 'read_only', 'has_feedback']) {
+      assert.notEqual(feature[key], undefined, `${feature.external_id}.${key}`);
+    }
   }
-});
-
-test('field placeholders are multi-language objects', () => {
-  // Like `label` and `description`: a plain string rejects the manifest.
-  const withPlaceholder = allFields.filter((f) => f.placeholder !== undefined);
-  assert.ok(withPlaceholder.length > 0, 'the template demonstrates a placeholder');
-  for (const field of withPlaceholder) {
-    assert.equal(typeof field.placeholder, 'object', `field "${field.key}": placeholder`);
-    assert.ok(field.placeholder.en, `field "${field.key}": placeholder needs an English text`);
-  }
+  assert.equal(PLACE, FORECAST);
 });

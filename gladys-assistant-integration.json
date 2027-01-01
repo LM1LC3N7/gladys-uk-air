@@ -1,177 +1,365 @@
 {
   "manifest_version": 1,
   "type": "device",
-  "name": "Demo Devices Template",
+  "name": "UK Air Pollution",
   "description": {
-    "en": "Starter template showing sensors, a switch, a dimmable light and a smart plug.",
-    "fr": "Template de démarrage : capteurs, interrupteur, lampe variable et prise connectée."
+    "en": "Unofficial connector: UK air pollution index per station and 5-day forecast (UK-AIR).",
+    "fr": "Connecteur non officiel : indice de pollution de l'air au Royaume-Uni et prévision à 5 jours."
   },
-  "version": "1.0.0",
-  "docker_image": "ghcr.io/gladysassistant/integration-template-js:1.0.0",
-  "gladys_version": ">=5.1.0",
-  "cover_image": "https://raw.githubusercontent.com/GladysAssistant/integration-template-js/master/cover.png",
-  "categories": ["lighting", "security", "environment"],
-  "transports": ["local", "cloud"],
+  "version": "0.1.0",
+  "docker_image": "ghcr.io/lm1lc3n7/gladys-uk-air:0.1.0",
+  "gladys_version": ">=5.3.0",
+  "cover_image": "https://raw.githubusercontent.com/LM1LC3N7/gladys-uk-air/main/cover.png",
+  "categories": ["environment"],
+  "countries": ["GB"],
+  "transports": ["cloud"],
+  "location": true,
   "config_schema": [
     {
       "key": "intro",
       "type": "section",
-      "label": { "en": "Getting started", "fr": "Pour commencer" },
+      "label": {
+        "en": "Air pollution in the United Kingdom",
+        "fr": "Pollution de l'air au Royaume-Uni"
+      },
       "description": {
-        "en": "The demo weather station reads real data from the free Open-Meteo API: pick the coordinates to observe. No account, no API key.",
-        "fr": "La station météo de démonstration lit de vraies données via l'API gratuite Open-Meteo : choisissez les coordonnées à observer. Pas de compte, pas de clé d'API."
+        "en": "Unofficial connector, not affiliated with nor endorsed by Defra or Ricardo. It reads the two open files of UK-AIR: the Daily Air Quality Index (1 to 10) measured at the stations, and its forecast over 5 days. No account. The position of your house is only used on your Gladys, to list the nearest places; it is never sent. Never tested in a real home yet. © Crown 2027 copyright Defra via uk-air.defra.gov.uk, licenced under the Open Government Licence (OGL). RSS: (c) Ricardo-AEA.",
+        "fr": "Connecteur non officiel, sans lien avec Defra ni Ricardo, ni approuvé par eux. Il lit les deux fichiers ouverts de UK-AIR : l'indice quotidien de qualité de l'air (1 à 10) mesuré aux stations, et sa prévision sur 5 jours. Sans compte. La position de votre maison sert seulement sur votre Gladys, à lister les lieux les plus proches ; elle n'est jamais envoyée. Jamais testé dans une vraie maison pour l'instant. © Crown 2027 copyright Defra via uk-air.defra.gov.uk, licenced under the Open Government Licence (OGL). RSS: (c) Ricardo-AEA."
       },
       "links": [
         {
-          "url": "https://open-meteo.com/en/docs",
-          "label": { "en": "Open-Meteo documentation", "fr": "Documentation Open-Meteo" }
+          "url": "https://uk-air.defra.gov.uk/",
+          "label": {
+            "en": "UK-AIR website",
+            "fr": "Site de UK-AIR"
+          }
+        },
+        {
+          "url": "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+          "label": {
+            "en": "Open Government Licence",
+            "fr": "Licence OGL"
+          }
+        },
+        {
+          "url": "https://github.com/LM1LC3N7/gladys-uk-air/blob/main/docs/en.md",
+          "label": {
+            "en": "Guide (English)",
+            "fr": "Guide (anglais)"
+          }
+        },
+        {
+          "url": "https://github.com/LM1LC3N7/gladys-uk-air/blob/main/docs/fr.md",
+          "label": {
+            "en": "Guide (French)",
+            "fr": "Guide (français)"
+          }
         }
       ]
     },
     {
-      "key": "latitude",
-      "type": "number",
-      "label": { "en": "Latitude", "fr": "Latitude" },
-      "description": {
-        "en": "Latitude used for the demo weather sensor.",
-        "fr": "Latitude utilisée par le capteur météo de démonstration."
+      "key": "stations",
+      "type": "string",
+      "label": {
+        "en": "Measurement stations",
+        "fr": "Stations de mesure"
       },
-      "placeholder": { "en": "e.g. 48.8566", "fr": "ex. 48.8566" },
-      "required": true,
-      "default": 48.8566,
-      "min": -90,
-      "max": 90
-    },
-    {
-      "key": "longitude",
-      "type": "number",
-      "label": { "en": "Longitude", "fr": "Longitude" },
       "description": {
-        "en": "Longitude used for the demo weather sensor.",
-        "fr": "Longitude utilisée par le capteur météo de démonstration."
+        "en": "Where the air is measured, every hour. Names or codes separated by commas, 20 at most. The \"Search stations\" button gives them.",
+        "fr": "Là où l'air est mesuré, toutes les heures. Noms ou codes séparés par des virgules, 20 au maximum. Le bouton « Chercher des stations » les donne."
       },
-      "placeholder": { "en": "e.g. 2.3522", "fr": "ex. 2.3522" },
-      "required": true,
-      "default": 2.3522,
-      "min": -180,
-      "max": 180
-    },
-    {
-      "key": "unit",
-      "type": "select",
-      "label": { "en": "Temperature unit", "fr": "Unité de température" },
-      "required": false,
-      "default": "celsius",
-      "options": [
-        { "value": "celsius", "label": { "en": "Celsius", "fr": "Celsius" } },
-        { "value": "fahrenheit", "label": { "en": "Fahrenheit", "fr": "Fahrenheit" } }
-      ]
-    },
-    {
-      "key": "poll_frequency",
-      "type": "number",
-      "label": { "en": "Refresh interval (s)", "fr": "Intervalle de rafraîchissement (s)" },
-      "description": {
-        "en": "How often sensors are polled, in seconds (one minute minimum).",
-        "fr": "Fréquence d'interrogation des capteurs, en secondes (une minute minimum)."
+      "placeholder": {
+        "en": "e.g. York Fishergate, MY1",
+        "fr": "ex. York Fishergate, MY1"
       },
       "required": false,
-      "default": 300,
-      "min": 60,
-      "max": 3600
+      "default": ""
+    },
+    {
+      "key": "forecast_places",
+      "type": "string",
+      "label": {
+        "en": "Forecast places",
+        "fr": "Lieux de prévision"
+      },
+      "description": {
+        "en": "Towns and sites of the 5-day forecast: another list than the stations. Names separated by commas, 10 at most. The \"Search forecast places\" button gives them.",
+        "fr": "Villes et sites de la prévision à 5 jours : une autre liste que les stations. Noms séparés par des virgules, 10 au maximum. Le bouton « Chercher des lieux de prévision » les donne."
+      },
+      "placeholder": {
+        "en": "e.g. York, Cardiff",
+        "fr": "ex. York, Cardiff"
+      },
+      "required": false,
+      "default": ""
     }
   ],
   "actions": [
     {
-      "key": "test_weather",
-      "label": { "en": "Test the weather provider", "fr": "Tester le fournisseur météo" },
-      "timeout_seconds": 30
+      "key": "test_connection",
+      "timeout_seconds": 60,
+      "label": {
+        "en": "Test",
+        "fr": "Tester"
+      },
+      "description": {
+        "en": "Shows the last values of each place and when UK-AIR is read next. Reads a file only if it is due.",
+        "fr": "Affiche les dernières valeurs de chaque lieu et l'heure de la prochaine lecture de UK-AIR. Ne lit un fichier que si c'est le moment."
+      }
     },
     {
-      "key": "identify",
-      "label": { "en": "Identify a device", "fr": "Identifier un appareil" },
+      "key": "search_stations",
+      "timeout_seconds": 60,
+      "label": {
+        "en": "Search stations",
+        "fr": "Chercher des stations"
+      },
+      "description": {
+        "en": "By name, or the nearest to your house when nothing is typed.",
+        "fr": "Par nom, ou les plus proches de votre maison si rien n'est saisi."
+      },
       "fields": [
         {
-          "key": "device",
-          "type": "select",
-          "source": "devices",
-          "label": { "en": "Device", "fr": "Appareil" },
-          "required": true
+          "key": "query",
+          "type": "string",
+          "label": {
+            "en": "Name (optional)",
+            "fr": "Nom (facultatif)"
+          },
+          "placeholder": {
+            "en": "e.g. Glasgow",
+            "fr": "ex. Glasgow"
+          },
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "search_forecast_places",
+      "timeout_seconds": 60,
+      "label": {
+        "en": "Search forecast places",
+        "fr": "Chercher des lieux de prévision"
+      },
+      "description": {
+        "en": "By name, or the nearest to your house when nothing is typed.",
+        "fr": "Par nom, ou les plus proches de votre maison si rien n'est saisi."
+      },
+      "fields": [
+        {
+          "key": "query",
+          "type": "string",
+          "label": {
+            "en": "Name (optional)",
+            "fr": "Nom (facultatif)"
+          },
+          "placeholder": {
+            "en": "e.g. Brighton",
+            "fr": "ex. Brighton"
+          },
+          "required": false
         }
       ]
     }
   ],
   "scene_triggers": [
     {
-      "key": "motion_detected",
-      "label": { "en": "Motion detected", "fr": "Mouvement détecté" },
+      "key": "polluted_air",
+      "label": {
+        "en": "Polluted air at a station",
+        "fr": "Air pollué à une station"
+      },
       "description": {
-        "en": "A demo motion sensor saw a person or an animal move.",
-        "fr": "Un détecteur de démonstration a vu bouger une personne ou un animal."
+        "en": "The measured index rose to a higher band (moderate, high or very high).",
+        "fr": "L'indice mesuré est passé à un niveau supérieur (modéré, élevé ou très élevé)."
       },
       "fields": [
         {
-          "key": "device",
+          "key": "station",
           "type": "select",
           "source": "devices",
-          "label": { "en": "Sensor", "fr": "Détecteur" }
+          "label": {
+            "en": "Station",
+            "fr": "Station"
+          }
         },
         {
-          "key": "target",
+          "key": "level",
           "type": "multi_select",
-          "label": { "en": "What moved", "fr": "Ce qui a bougé" },
+          "label": {
+            "en": "New level",
+            "fr": "Nouveau niveau"
+          },
           "options": [
-            { "value": "person", "label": { "en": "Person", "fr": "Personne" } },
-            { "value": "animal", "label": { "en": "Animal", "fr": "Animal" } }
+            {
+              "value": "moderate",
+              "label": {
+                "en": "Moderate (4 to 6)",
+                "fr": "Modéré (4 à 6)"
+              }
+            },
+            {
+              "value": "high",
+              "label": {
+                "en": "High (7 to 9)",
+                "fr": "Élevé (7 à 9)"
+              }
+            },
+            {
+              "value": "very_high",
+              "label": {
+                "en": "Very high (10)",
+                "fr": "Très élevé (10)"
+              }
+            }
           ]
         }
       ],
       "variables": [
         {
-          "key": "target",
+          "key": "name",
           "type": "string",
-          "label": { "en": "What moved", "fr": "Ce qui a bougé" }
+          "label": {
+            "en": "Station name",
+            "fr": "Nom de la station"
+          }
+        },
+        {
+          "key": "index",
+          "type": "number",
+          "label": {
+            "en": "Index (1 to 10)",
+            "fr": "Indice (1 à 10)"
+          }
+        },
+        {
+          "key": "level",
+          "type": "string",
+          "label": {
+            "en": "New level",
+            "fr": "Nouveau niveau"
+          }
+        },
+        {
+          "key": "previous_level",
+          "type": "string",
+          "label": {
+            "en": "Previous level",
+            "fr": "Niveau précédent"
+          }
         }
       ]
-    }
-  ],
-  "scene_actions": [
+    },
     {
-      "key": "identify_device",
-      "label": { "en": "Identify a device", "fr": "Identifier un appareil" },
-      "description": {
-        "en": "Make a device signal itself (the demo light blinks).",
-        "fr": "Fait se signaler un appareil (la lampe de démonstration clignote)."
+      "key": "polluted_air_forecast",
+      "label": {
+        "en": "Polluted air forecast",
+        "fr": "Air pollué prévu"
       },
-      "timeout_seconds": 15,
+      "description": {
+        "en": "The new forecast of the day announces polluted air for today or tomorrow.",
+        "fr": "La nouvelle prévision du jour annonce un air pollué pour aujourd'hui ou demain."
+      },
       "fields": [
         {
-          "key": "device",
+          "key": "place",
           "type": "select",
           "source": "devices",
-          "label": { "en": "Device", "fr": "Appareil" },
-          "required": true
+          "label": {
+            "en": "Forecast place",
+            "fr": "Lieu de prévision"
+          }
+        },
+        {
+          "key": "day",
+          "type": "multi_select",
+          "label": {
+            "en": "Day",
+            "fr": "Jour"
+          },
+          "options": [
+            {
+              "value": "today",
+              "label": {
+                "en": "Today",
+                "fr": "Aujourd'hui"
+              }
+            },
+            {
+              "value": "tomorrow",
+              "label": {
+                "en": "Tomorrow",
+                "fr": "Demain"
+              }
+            }
+          ]
+        },
+        {
+          "key": "level",
+          "type": "multi_select",
+          "label": {
+            "en": "Level",
+            "fr": "Niveau"
+          },
+          "options": [
+            {
+              "value": "moderate",
+              "label": {
+                "en": "Moderate (4 to 6)",
+                "fr": "Modéré (4 à 6)"
+              }
+            },
+            {
+              "value": "high",
+              "label": {
+                "en": "High (7 to 9)",
+                "fr": "Élevé (7 à 9)"
+              }
+            },
+            {
+              "value": "very_high",
+              "label": {
+                "en": "Very high (10)",
+                "fr": "Très élevé (10)"
+              }
+            }
+          ]
         }
       ],
-      "outputs": [
+      "variables": [
         {
-          "key": "signalled",
-          "type": "boolean",
-          "label": { "en": "Device signalled", "fr": "Appareil signalé" }
+          "key": "name",
+          "type": "string",
+          "label": {
+            "en": "Place name",
+            "fr": "Nom du lieu"
+          }
+        },
+        {
+          "key": "index",
+          "type": "number",
+          "label": {
+            "en": "Index (1 to 10)",
+            "fr": "Indice (1 à 10)"
+          }
+        },
+        {
+          "key": "level",
+          "type": "string",
+          "label": {
+            "en": "Level",
+            "fr": "Niveau"
+          }
+        },
+        {
+          "key": "day",
+          "type": "string",
+          "label": {
+            "en": "Day (today or tomorrow)",
+            "fr": "Jour (today ou tomorrow)"
+          }
         }
       ]
-    }
-  ],
-  "widgets": [
-    {
-      "key": "demo_status",
-      "label": { "en": "Demo status", "fr": "État de la démo" },
-      "description": {
-        "en": "Live temperature and plug power, plug connection and observed location.",
-        "fr": "Température et puissance en direct, connexion de la prise, position observée."
-      },
-      "icon": "activity",
-      "action_timeout_seconds": 15
     }
   ]
 }

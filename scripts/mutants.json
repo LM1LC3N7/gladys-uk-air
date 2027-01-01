@@ -1,0 +1,398 @@
+[
+  {
+    "name": "until /data is read, the first read does not wait",
+    "file": "src/app.js",
+    "from": "this.storeReady ? due : Math.max(due, this.bornMono + feed.minWait)",
+    "to": "due"
+  },
+  {
+    "name": "a wait is not capped at its use",
+    "file": "src/app.js",
+    "from": "Math.min(feed.due, mono + Math.max(feed.maxWait, PAUSE_MAX))",
+    "to": "feed.due"
+  },
+  {
+    "name": "an unwritten read time does not hold a young process",
+    "file": "src/app.js",
+    "from": "if (!saved && this.monotonic() < this.bornMono + feed.minWait) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "the read time is not written before the download",
+    "file": "src/app.js",
+    "from": "const saved = await this.persist();",
+    "to": "const saved = true;"
+  },
+  {
+    "name": "the pause does not grow",
+    "file": "src/app.js",
+    "from": "PAUSE_BASE * 2 ** (pace.streak - 1)",
+    "to": "PAUSE_BASE"
+  },
+  {
+    "name": "the pause grows without end",
+    "file": "src/app.js",
+    "from": "Math.min(PAUSE_GROWTH_MAX, PAUSE_BASE",
+    "to": "Math.min(Infinity, PAUSE_BASE"
+  },
+  {
+    "name": "Retry-After ignored",
+    "file": "src/app.js",
+    "from": "Math.max(growing, error.retryAfterMs ?? 0)",
+    "to": "growing"
+  },
+  {
+    "name": "a good read does not reset the streak",
+    "file": "src/app.js",
+    "from": "{ okAt: this.now(), streak: 0, failingSince: 0 }",
+    "to": "{ okAt: this.now() }"
+  },
+  {
+    "name": "homes are not spread (measurements)",
+    "file": "src/app.js",
+    "from": "feed.minWait + this.random() * LEVELS_SPREAD",
+    "to": "feed.minWait"
+  },
+  {
+    "name": "homes are not spread (forecast)",
+    "file": "src/app.js",
+    "from": "FORECAST_NEXT + this.random() * FORECAST_SPREAD",
+    "to": "FORECAST_NEXT"
+  },
+  {
+    "name": "a late issue is asked at once",
+    "file": "src/app.js",
+    "from": "Math.min(feed.maxWait, Math.max(feed.minWait, next))",
+    "to": "Math.min(feed.maxWait, Math.max(0, next))"
+  },
+  {
+    "name": "a feed without a place is read",
+    "file": "src/app.js",
+    "from": "return entries.length > 0 || (feed.listWanted && !feed.data);",
+    "to": "return true;"
+  },
+  {
+    "name": "the list of a search is read for ever",
+    "file": "src/app.js",
+    "from": "(feed.listWanted && !feed.data)",
+    "to": "feed.listWanted"
+  },
+  {
+    "name": "an outage at the first failure",
+    "file": "src/app.js",
+    "from": "pace.streak >= OUTAGE_FAILURES &&",
+    "to": "pace.streak >= 1 &&"
+  },
+  {
+    "name": "an outage without its delay",
+    "file": "src/app.js",
+    "from": "this.now() - pace.okAt >= feed.outageAfter",
+    "to": "true"
+  },
+  {
+    "name": "a corrupt state does not hold the first read",
+    "file": "src/app.js",
+    "from": "feed.due = this.bornMono + feed.minWait;",
+    "to": "feed.due = -Infinity;"
+  },
+  {
+    "name": "a lost copy waits for the next issue",
+    "file": "src/app.js",
+    "from": "if (!feed.data && pace.streak === 0 && pace.askedAt > 0) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "a copy not written is not noted",
+    "file": "src/app.js",
+    "from": "if (!copied) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "a restart forgets the wait",
+    "file": "src/app.js",
+    "from": "feed.due = pace.dueAt > 0 ? mono + (pace.dueAt - wall) : -Infinity;",
+    "to": "feed.due = -Infinity;"
+  },
+  {
+    "name": "written over an unreadable /data",
+    "file": "src/app.js",
+    "from": "if (!this.storeReady) {\n      return false;",
+    "to": "if (false) {\n      return false;"
+  },
+  {
+    "name": "unreadable taken as empty",
+    "file": "src/app.js",
+    "from": "results.some((r) => r.status === 'unreadable')",
+    "to": "false"
+  },
+  {
+    "name": "an unreadable /data is not read again",
+    "file": "src/app.js",
+    "from": "        void this.loadStore();\n      }, STORE_RETRY);",
+    "to": "      }, STORE_RETRY);"
+  },
+  {
+    "name": "places forgotten before the configuration",
+    "file": "src/app.js",
+    "from": "if (this.configured && this.unresolved.length === 0) {",
+    "to": "if (this.unresolved.length === 0) {"
+  },
+  {
+    "name": "places forgotten while a name is not found",
+    "file": "src/app.js",
+    "from": "if (this.configured && this.unresolved.length === 0) {",
+    "to": "if (this.configured) {"
+  },
+  {
+    "name": "live while /data is not read",
+    "file": "src/app.js",
+    "from": "...(live && this.storeReady",
+    "to": "...(live"
+  },
+  {
+    "name": "an old value repeated as new",
+    "file": "src/app.js",
+    "from": "live ? !isNew : isNew && previous > 0",
+    "to": "live ? false : isNew && previous > 0"
+  },
+  {
+    "name": "a new value dated at a reconnection",
+    "file": "src/app.js",
+    "from": "isNew && previous > 0)",
+    "to": "false)"
+  },
+  {
+    "name": "states marked sent when refused",
+    "file": "src/app.js",
+    "from": "      this.warnOnce(`Publishing the states failed: ${err.message}`);\n      return;",
+    "to": "      this.warnOnce(`Publishing the states failed: ${err.message}`);"
+  },
+  {
+    "name": "a date in the future",
+    "file": "src/app.js",
+    "from": "new Date(Math.min(time, wall))",
+    "to": "new Date(time)"
+  },
+  {
+    "name": "a device created repeats the others",
+    "file": "src/app.js",
+    "from": "device === undefined || d.external_id === device",
+    "to": "true"
+  },
+  {
+    "name": "the first level starts a scene",
+    "file": "src/app.js",
+    "from": "if (before && rank > before.rank) {",
+    "to": "if (rank > (before?.rank ?? 0)) {"
+  },
+  {
+    "name": "a refused station event is lost",
+    "file": "src/app.js",
+    "from": "      if (!sent) {\n        return before;\n      }",
+    "to": "      if (!sent) {\n        before = undefined;\n      }"
+  },
+  {
+    "name": "a refused forecast event is lost",
+    "file": "src/app.js",
+    "from": "        if (sent) {\n",
+    "to": "        if (sent || true) {\n"
+  },
+  {
+    "name": "events while /data is not read",
+    "file": "src/app.js",
+    "from": "if (generation !== this.generation || !this.storeReady) {",
+    "to": "if (generation !== this.generation) {"
+  },
+  {
+    "name": "the days moving on start a scene",
+    "file": "src/app.js",
+    "from": "if (!forecast || forecast.issueDay !== forecast.today) {",
+    "to": "if (!forecast) {"
+  },
+  {
+    "name": "the first forecast starts a scene",
+    "file": "src/app.js",
+    "from": "if (!before || day < before.day) {",
+    "to": "if (before && day < before.day) {"
+  },
+  {
+    "name": "a forecast told each minute",
+    "file": "src/app.js",
+    "from": "if (rank > after[slot]) {",
+    "to": "if (rank > 0) {"
+  },
+  {
+    "name": "an old index starts a scene",
+    "file": "src/app.js",
+    "from": "if (!currentLevel(entry, this.now()) || entry.time < before?.at) {",
+    "to": "if (!entry?.index) {"
+  },
+  {
+    "name": "a refused status is not sent again",
+    "file": "src/app.js",
+    "from": "      await this.gladys.setConnectionStatus(connected, bounded);\n      this.lastStatus = key;",
+    "to": "      this.lastStatus = key;\n      await this.gladys.setConnectionStatus(connected, bounded);"
+  },
+  {
+    "name": "the configuration is not asked again",
+    "file": "src/app.js",
+    "from": "this.retryTimer = this.timers.setTimeout(() => {\n        this.retryTimer = undefined;",
+    "to": "this.retryTimer = this.timers.setTimeout(() => {\n        return;"
+  },
+  {
+    "name": "an older configuration wins",
+    "file": "src/app.js",
+    "from": "if (generation === this.generation && !this.closed) {\n      await this.start(config);",
+    "to": "if (!this.closed) {\n      await this.start(config);"
+  },
+  {
+    "name": "stop leaves the interval",
+    "file": "src/app.js",
+    "from": "this.timers.clearInterval(this.interval);",
+    "to": ""
+  },
+  {
+    "name": "too many places",
+    "file": "src/app.js",
+    "from": ".slice(0, max)) {",
+    "to": ".slice(0, 999)) {"
+  },
+  {
+    "name": "a button waits for ever",
+    "file": "src/app.js",
+    "from": "await Promise.race([this.tick(), late]);",
+    "to": "await this.tick();"
+  },
+  {
+    "name": "band and number may disagree",
+    "file": "src/feeds.js",
+    "from": "return band && band.label.toLowerCase() === m[1].toLowerCase() ? index : null;",
+    "to": "return band ? index : null;"
+  },
+  {
+    "name": "an index wording with more text",
+    "file": "src/feeds.js",
+    "from": "at index (\\d{1,2})$/i",
+    "to": "at index (\\d{1,2})/i"
+  },
+  {
+    "name": "a value on the wrong day",
+    "file": "src/feeds.js",
+    "from": "if (i >= 14 || words[i] !== `${weekday(addDays(first, i / 2))}:`) {",
+    "to": "if (i >= 14) {"
+  },
+  {
+    "name": "a cut file accepted",
+    "file": "src/feeds.js",
+    "from": "if (!body.endsWith('</rss>')) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "an empty file accepted",
+    "file": "src/feeds.js",
+    "from": "if (!usable) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "any date believed",
+    "file": "src/feeds.js",
+    "from": "Number.isFinite(time) && time >= OLDEST_BELIEVED && time <= now + ahead",
+    "to": "Number.isFinite(time)"
+  },
+  {
+    "name": "a position anywhere",
+    "file": "src/feeds.js",
+    "from": "if (lat > 48 && lat < 62 && lon > -12 && lon < 4) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "west is east",
+    "file": "src/feeds.js",
+    "from": "(m[8] === 'E' ? 1 : -1)",
+    "to": "1"
+  },
+  {
+    "name": "two spellings are one place",
+    "file": "src/feeds.js",
+    "from": "update(raw)",
+    "to": "update(slug)"
+  },
+  {
+    "name": "an old measurement is current",
+    "file": "src/devices.js",
+    "from": "now - entry.time <= LEVEL_STALE_AFTER",
+    "to": "true"
+  },
+  {
+    "name": "an old forecast is current",
+    "file": "src/devices.js",
+    "from": "now - entry.issue > FORECAST_STALE_AFTER",
+    "to": "false"
+  },
+  {
+    "name": "the days do not move on",
+    "file": "src/devices.js",
+    "from": "const passed = daysBetween(issueDay, today);",
+    "to": "const passed = Math.min(0, daysBetween(issueDay, today));"
+  },
+  {
+    "name": "the offset of a date ignored",
+    "file": "src/time.js",
+    "from": "return match[7] === '+' ? ms - offset : ms + offset;",
+    "to": "return ms;"
+  },
+  {
+    "name": "summer days start at 00:00 UTC",
+    "file": "src/time.js",
+    "from": "return ukDay(utc - HOUR) === day ? utc - HOUR : utc;",
+    "to": "return utc;"
+  },
+  {
+    "name": "a far due date read back",
+    "file": "src/store.js",
+    "from": "dueAt: Math.min(time(pace.dueAt), now + longest)",
+    "to": "dueAt: time(pace.dueAt)"
+  },
+  {
+    "name": "an unreadable file is missing",
+    "file": "src/store.js",
+    "from": "if (err?.code === 'ENOENT') {",
+    "to": "if (err?.code) {"
+  },
+  {
+    "name": "an oversized state is read",
+    "file": "src/store.js",
+    "from": "if (stat.size > this.maxBytes) {\n",
+    "to": "if (false) {\n"
+  },
+  {
+    "name": "an announced oversized body is read",
+    "file": "src/http.js",
+    "from": "if (Number.isFinite(declared) && declared > maxBytes) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "a streamed oversized body is read",
+    "file": "src/http.js",
+    "from": "if (size > maxBytes) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "a redirect is followed",
+    "file": "src/http.js",
+    "from": "redirect: 'error'",
+    "to": "redirect: 'follow'"
+  },
+  {
+    "name": "no timeout",
+    "file": "src/http.js",
+    "from": "signal: AbortSignal.timeout(HTTP_TIMEOUT),",
+    "to": ""
+  },
+  {
+    "name": "a 304 not asked for is a success",
+    "file": "src/http.js",
+    "from": "response.status === 304 && since",
+    "to": "response.status === 304"
+  }
+]

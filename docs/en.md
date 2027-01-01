@@ -1,61 +1,102 @@
-# Demo Devices Template
+# UK Air Pollution
 
-This is the user documentation of the integration. Gladys re-hosts this file
-and shows a permanent **Documentation** link to it in the Configuration screen
-(in the user's language, with English as the fallback) — it is when
-configuring that the user needs it most. Keep the short onboarding hints in
-the `section` blocks of the manifest `config_schema`; put the long
-step-by-step (screenshots, troubleshooting…) here.
+Unofficial integration, not affiliated with nor endorsed by Defra or Ricardo. It
+has **never been tested** in a real home yet.
 
-## What you get
+It brings into Gladys the **Daily Air Quality Index** of the United Kingdom, from
+1 (low pollution) to 10 (very high), as published on
+[UK-AIR](https://uk-air.defra.gov.uk/):
 
-Six demo devices show up after installation: a weather station (real data
-from Open-Meteo), a switch, a dimmable light, a smart plug with power
-metering, a motion sensor and a camera.
+- the index **measured** at the stations you choose, every hour;
+- the index **forecast** over 5 days at the places you choose.
+
+No account, no key. Gladys 5.3 or later.
+
+## Attribution
+
+© Crown 2027 copyright Defra via uk-air.defra.gov.uk, licenced under the Open Government Licence (OGL).
+
+The files carry "(c) Ricardo-AEA". Licence:
+[Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+The names Defra, UK-AIR and Ricardo belong to their holders; no logo of theirs
+is used.
 
 ## Configuration
 
-1. Open the **Configuration** tab of the integration.
-2. Set the **latitude** and **longitude** the demo weather station should
-   observe (they default to Paris), and pick your temperature unit.
-   The **refresh interval** sets how often the weather station and the
-   plug's power are read: every 5 minutes by default, every minute at most.
-3. Save: the devices appear in the **Discovery** tab, ready to be added.
+The stations and the forecast places are **two different lists**: a forecast
+place (a town, an airport, a beach...) is not a measurement station.
 
-The **Prefer the local connection** toggle drives the demo plug: it reports
-the channel it actually uses as a badge (local or cloud), with an orange dot
-when it runs degraded (local refused, cloud fallback).
+1. Press **Search stations** or **Search forecast places**. Without a word, they
+   list the places nearest to your house (its position must be set in Gladys;
+   it is used on the spot and never sent). With a word, they list the places
+   whose name holds it.
+2. Copy the names into **Measurement stations** (20 at most, a code such as
+   `MY1` works too) and **Forecast places** (10 at most), separated by commas or
+   semicolons.
+3. Save, then add the devices from the **Discovery** tab.
 
-## Actions
+A word that only one place holds is enough. When several match, the status says
+so and the place is not used.
 
-- **Test the weather provider** — performs a live request to Open-Meteo and
-  shows the current temperature and humidity under the button.
-- **Identify a device** — pick one of your devices in the list and it will
-  signal itself (the demo light "blinks" in the logs).
+## The devices
+
+A **station** has three features:
+
+| Feature                    | Value                                     |
+| -------------------------- | ----------------------------------------- |
+| Air pollution index (1-10) | the last index measured                   |
+| Air pollution band         | Low, Moderate, High or Very High          |
+| Measured at (UK time)      | the time of that measurement (GMT or BST) |
+
+A **forecast place** has six: the index forecast today, tomorrow, and in 2, 3
+and 4 days, and a text with the dates ("Fri 1 Jan: 2, Sat 2 Jan: 2...").
+
+The days move on by one at midnight, UK time. Until the new forecast of the
+morning, "in 4 days" has no new value and Gladys keeps showing the former one:
+the text with the dates never mixes them up.
+
+The bands are 1 to 3 Low, 4 to 6 Moderate, 7 to 9 High, 10 Very High. UK-AIR
+gives the meaning of each and the health advice:
+[about the index](https://uk-air.defra.gov.uk/air-pollution/daqi).
 
 ## Scenes
 
-The integration adds its own cards to the scene editor (Gladys 5.1 or
-later), under the **Integrations** category:
+- **Polluted air at a station**: the measured index rose to a higher band
+  (moderate, high or very high). It starts at each rise: an index going back and
+  forth between 3 and 4 starts it again each time. Choose "High" and "Very high"
+  only to be told less often.
+- **Polluted air forecast**: the new forecast of the day gives at least
+  "Moderate" for today or tomorrow. Once per day announced, when the new
+  forecast is read (between 05:00 and 08:00 UTC as a rule).
 
-- **Motion detected** (trigger) — starts the scene when a demo motion sensor
-  sees something move. Optionally pick the sensor and what moved (person,
-  animal); left empty, any detection matches. The following actions can
-  read what moved with `{{triggerEvent.data.target}}`.
-- **Identify a device** (action) — makes the chosen device signal itself.
-  It returns whether the device could signal itself, so the following
-  actions can depend on it.
+The first level seen of a place starts nothing. A failed read starts nothing
+either; if the air got worse meanwhile, the scene starts at the first good read.
+If Gladys refuses an event, it is sent again every minute while the air is still
+polluted.
 
-## Dashboard
+You can also use the index itself as a trigger, like any sensor value.
 
-Add the **Demo status** widget to a dashboard: it shows the live
-temperature of the weather station and the power of the office plug, the
-connection the plug currently uses (orange when degraded) and the observed
-location. Its **Identify the light** button makes the demo light signal
-itself.
+## What is current
 
-## Troubleshooting
+- A measurement older than **3 hours** is no longer current, a forecast issued
+  more than **48 hours** ago neither: nothing is published, and the status says
+  which place has no current value. Gladys keeps showing the last one it got.
+- A silent station or a text the integration does not know is an unknown value:
+  never 0.
+- A station that UK-AIR removes is named in the status, and its device kept.
 
-The integration logs everything it does: check the integration logs from the
-Gladys UI (or `docker logs` on the host) with `LOG_LEVEL=debug` for the full
-detail.
+## When UK-AIR is read
+
+One file holds every station, another every forecast place: one read each,
+whatever the number of places. A file without a chosen place is not read.
+
+- Measurements: every 60 to 70 minutes. UK-AIR publishes them every hour, about
+  40 minutes late.
+- Forecast: once a day, from 05:00 UTC plus up to 3 hours at random; then every 3
+  hours only if the new one is late.
+
+Nothing reads sooner: neither a restart, a new configuration nor a button.
+
+After a failure, the next try comes 15 minutes later, then 30, 60... up to 3
+hours (6 if the server asks for it). The status shows an outage after 3 failures
+in a row and 3 hours without the measurements, or 30 hours without the forecast.
