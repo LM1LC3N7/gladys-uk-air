@@ -1,6 +1,6 @@
 {
   "name": "gladys-uk-air",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "UK air pollution for Gladys Assistant: the Daily Air Quality Index of the UK-AIR (Defra) measurement stations and its 5-day forecast, from the open RSS files.",
   "type": "module",

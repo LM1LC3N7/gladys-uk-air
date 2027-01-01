@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
 ### Added
 
 - First version: the air pollution index (1 to 10) of the chosen UK-AIR
@@ -22,4 +24,5 @@ the notes of the version's GitHub Release.
   at least.
 - A station renamed by UK-AIR is recognized by its code.
 
-[Unreleased]: https://github.com/LM1LC3N7/gladys-uk-air/commits/main
+[Unreleased]: https://github.com/LM1LC3N7/gladys-uk-air/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/LM1LC3N7/gladys-uk-air/releases/tag/v0.1.1
