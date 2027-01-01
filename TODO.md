@@ -75,3 +75,7 @@ Confirmed on public archives of the files (2014 to 2026), by the review of
   that can be seen: the cap of a pause in app.js (`retryAfterMs` has the same
   one); the sign of a southern latitude (outside the UK box either way); "Very
   High" from 9 (9 is found in "High" first).
+
+## Next patch
+
+Next patch (uk-air-r2): "St. Albans" copied from the search is not found, group twin places by searchable(entry.name) (N1); tests for an unknown forecast day and for forecastAlert after a restart (N2)
