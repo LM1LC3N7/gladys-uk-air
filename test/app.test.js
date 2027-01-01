@@ -25,6 +25,7 @@ import {
   rss,
   setup,
   stationItem,
+  stationsFile,
   statesOf,
 } from './helpers/fixtures.js';
 
@@ -301,7 +302,9 @@ test('an outage shows after 3 failures and 3 hours, with a text that does not ch
   await clock.advance(2 * HOUR + 50 * MIN); // 3 failures: 1 h, 1 h 15, 1 h 45
   assert.doesNotMatch(status(gladys).message.en, /cannot be read/);
   await clock.advance(20 * MIN);
-  assert.equal(status(gladys).connected, false);
+  assert.match(status(gladys).message.en, /cannot be read/);
+  await clock.advance(10 * MIN);
+  assert.equal(status(gladys).connected, false, 'the last index is 4 hours old');
   assert.match(
     status(gladys).message.en,
     /Measurements: UK-AIR cannot be read since 2027-01-06 15:45 GMT \(service unavailable\)/,
@@ -351,43 +354,52 @@ test('a new measurement is a live state, once; an unchanged one is not sent agai
 
 test('an unknown index stays unknown: nothing published, said in the status, the device kept', async (t) => {
   const { gladys, clock } = await ready(t, {
-    config: { stations: 'AAA1, BBB' },
+    config: STATIONS,
     levels: (now, n) =>
       n === 1
         ? levelsFile(now)
-        : rss([
+        : stationsFile(now, [
             stationItem('AAA1', 'Testford Centre', 2, lastHour(now), { text: 'No data' }),
-            stationItem('CCC', 'Testford Roadside', 2, lastHour(now)),
           ]),
   });
   await clock.advance(HOUR + MIN);
   assert.equal(statesOf(gladys, `${AAA}:index`).length, 1);
-  assert.equal(statesOf(gladys, `${BBB}:index`).length, 1);
-  assert.equal(gladys.fake.discoveredDevices.length, 2);
+  assert.equal(gladys.fake.discoveredDevices.length, 1);
   const { connected, message } = status(gladys);
   assert.equal(connected, false);
-  assert.match(message.en, /No longer in the files of UK-AIR \(device kept\): Newmill St Paul's\./);
   assert.match(message.en, /Without a current value \(nothing published\): Testford Centre\./);
 });
 
-test('a measurement older than 3 hours is not current: not published, not connected', async (t) => {
-  const old = (age) => () =>
-    rss([stationItem('AAA1', 'Testford Centre', 8, T0 - age), stationItem('CCC', 'C', 1, T0)]);
-  const a = await ready(t, { config: STATIONS, levels: old(3 * HOUR + MIN) });
+test('a measurement older than 4 hours is not current: not published, not connected', async (t) => {
+  const old = (age) => (now) =>
+    stationsFile(now, [stationItem('AAA1', 'Testford Centre', 8, T0 - age)]);
+  const a = await ready(t, { config: STATIONS, levels: old(4 * HOUR + MIN) });
   assert.equal(a.gladys.fake.states.length, 0);
   assert.equal(status(a.gladys).connected, false);
-  const b = await ready(t, { config: STATIONS, levels: old(3 * HOUR - MIN) });
+  const b = await ready(t, { config: STATIONS, levels: old(4 * HOUR - MIN) });
   assert.equal(b.gladys.fake.states.length, 3);
   assert.equal(status(b.gladys).connected, true);
   await b.clock.advance(3 * MIN);
   assert.equal(status(b.gladys).connected, false, 'it ages between two reads');
 });
 
+test('a station one hour late stays current, even read every 70 minutes', async (t) => {
+  const { gladys, clock } = await ready(t, {
+    config: STATIONS,
+    levels: (now) => levelsFile(now - HOUR),
+    random: () => 1,
+  });
+  for (let n = 0; n < 2 * 24 * 12; n += 1) {
+    await clock.advance(5 * MIN);
+    assert.equal(status(gladys).connected, true, new Date(clock.now()).toISOString());
+  }
+});
+
 test('a station that never had an index has no device', async (t) => {
   const { gladys } = await ready(t, {
     config: { stations: 'AAA1, CCC' },
     levels: (now) =>
-      rss([
+      stationsFile(now, [
         stationItem('AAA1', 'Testford Centre', 2, lastHour(now), { text: 'n/a' }),
         stationItem('CCC', 'Testford Roadside', 2, lastHour(now)),
       ]),
@@ -741,6 +753,478 @@ test('/data forgets the places no longer chosen, only once the configuration is 
   assert.ok(disk.store.value.published.every(([fid]) => fid.startsWith(AAA)));
 });
 
+// --- The file of the night -------------------------------------------------------------
+
+/** What UK-AIR publishes for an hour each night: the few stations that are late. */
+const nightFile = (now, items = []) =>
+  rss([
+    ...items,
+    ...[1, 2, 3].map((n) => stationItem(`Z${n}`, `Other ${n}`, 1, lastHour(now) - HOUR)),
+  ]);
+
+test('60 nights with a file of a few stations: never removed, always connected, no scene', async (t) => {
+  const { app, gladys, clock } = await ready(t, {
+    config: { stations: 'AAA1, BBB' },
+    random: () => 0.37,
+    levels: (now) => {
+      const [h, m] = [new Date(now).getUTCHours(), new Date(now).getUTCMinutes()];
+      const night = (h === 0 && m >= 40) || (h === 1 && m < 40);
+      return night ? nightFile(now) : levelsFile(now);
+    },
+  });
+  for (let n = 0; n < 60 * 24 * 4; n += 1) {
+    await clock.advance(15 * MIN);
+    const { connected, message } = status(gladys);
+    assert.equal(connected, true, new Date(clock.now()).toISOString());
+    assert.match(message.en, /stations: 2, with a current index: 2\. ©/);
+  }
+  assert.equal(events(gladys).length, 0);
+  assert.ok(app.feeds.get(LEVELS).data.sizes.includes(3), 'the nights were read');
+});
+
+test('a station absent from the files keeps its value and its date; removed after 24 hours only', async (t) => {
+  let out = false;
+  const { app, gladys, clock, calls } = await ready(t, {
+    config: { stations: 'AAA1, BBB' },
+    levels: (now) => {
+      const file = levelsFile(now);
+      return out ? file.replace(/ {4}<item>(?:(?!<\/item>)[^])*=BBB&[^]*?<\/item>\n/, '') : file;
+    },
+  });
+  out = true;
+  await clock.advance(2 * HOUR + 2 * MIN);
+  assert.equal(app.feeds.get(LEVELS).data.entries.get('bbb').missed, 2);
+  assert.match(status(gladys).message.en, /with a current index: 2\./, 'its value of 15:00');
+  assert.match((await app.testConnection()).en, /Newmill St Paul's: 3 \(Low\), 2027-01-06 15:00/);
+  await clock.advance(2 * HOUR);
+  const first = calls[LEVELS][1].at;
+  let removedAt;
+  for (let n = 0; n < 200 && !removedAt; n += 1) {
+    const text = status(gladys).message.en;
+    if (/No longer in the files of UK-AIR \(device kept\): Newmill St Paul's\./.test(text)) {
+      removedAt = clock.now();
+    } else {
+      assert.match(text, /Without a current value \(nothing published\): Newmill St Paul's\./);
+      await clock.advance(10 * MIN);
+    }
+  }
+  assert.ok(removedAt - first >= DAY && removedAt - first < DAY + 2 * HOUR);
+  assert.doesNotMatch((await app.search(LEVELS, { query: 'newmill' })).en, /BBB/);
+  await clock.advance(DAY);
+  assert.match(status(gladys).message.en, /No longer in the files/, 'it does not come and go');
+  assert.equal(gladys.fake.discoveredDevices.length, 2);
+  assert.equal(statesOf(gladys, `${BBB}:index`).length, 1);
+  out = false;
+  await clock.advance(HOUR + 2 * MIN);
+  assert.doesNotMatch(status(gladys).message.en, /No longer/);
+  assert.equal(statesOf(gladys, `${BBB}:index`).length, 2);
+});
+
+test('an outage is not an absence, nor a file that did not change', async (t) => {
+  let answer = (now) =>
+    new Response(levelsFile(now), { headers: { 'last-modified': 'x'.repeat(25) } });
+  const { app, gladys, clock } = await ready(t, {
+    config: { stations: 'AAA1' },
+    levels: (now) => answer(now),
+  });
+  const entry = () => app.feeds.get(LEVELS).data.entries.get('aaa1');
+  answer = (now) =>
+    new Response(stationsFile(now, []), { headers: { 'last-modified': 'y'.repeat(25) } });
+  await clock.advance(HOUR + MIN);
+  answer = down;
+  await clock.advance(40 * HOUR);
+  answer = () => new Response(null, { status: 304 });
+  await clock.advance(40 * HOUR);
+  assert.equal(entry().missed, 1);
+  assert.doesNotMatch(status(gladys).message.en, /No longer/);
+});
+
+test('words that two stations hold stay ambiguous during the night', async (t) => {
+  let night = false;
+  const { app, gladys, clock } = await ready(t, {
+    config: { stations: 'Testford' },
+    levels: (now) =>
+      night
+        ? nightFile(now, [stationItem('CCC', 'Testford Roadside', 1, lastHour(now) - HOUR)])
+        : levelsFile(now),
+  });
+  night = true;
+  await clock.advance(HOUR + MIN);
+  assert.equal(app.feeds.get(LEVELS).data.sizes.at(-1), 4);
+  assert.equal(app.targets.length, 0);
+  assert.equal(gladys.fake.discoveredDevices.length, 0);
+  assert.match(status(gladys).message.en, /several places match .*: Testford\./);
+});
+
+test('a first start during the night: the list is said incomplete, nothing is decided on it', async (t) => {
+  let night = true;
+  const houses = [{ id: '1', name: 'Home', selector: 'h', latitude: 53, longitude: -1 }];
+  const { app, gladys, clock, calls } = await ready(t, {
+    config: { stations: 'AAA1, Z1, Other 2, roadside' },
+    houses,
+    start: Date.parse('2027-01-07T00:45:00Z'),
+    levels: (now) => (night ? nightFile(now) : levelsFile(now)),
+  });
+  const { connected, message } = status(gladys);
+  assert.equal(connected, true);
+  assert.match(message.en, /list of stations is incomplete .* next read from 2027-01-07 01:45 GMT/);
+  assert.match(message.fr, /liste des stations est incomplète/);
+  assert.doesNotMatch(message.en, /Not found|No longer|First read/);
+  assert.equal(app.targets.length, 0, 'not even a code that is in the file');
+  for (const query of ['AAA1', 'other', '']) {
+    const answer = (await app.search(LEVELS, { query })).en;
+    assert.match(answer, /^The list of stations is incomplete/, query);
+  }
+  night = false;
+  await clock.advance(HOUR + MIN);
+  assert.equal(calls[LEVELS].length, 2, 'at the usual pace');
+  assert.equal(app.targets.length, 4);
+  assert.doesNotMatch(status(gladys).message.en, /incomplete/);
+  assert.match((await app.search(LEVELS, { query: 'AAA1' })).en, /- AAA1: Testford Centre/);
+});
+
+test('"Search" with nothing chosen, at night: the list is read until it is whole', async (t) => {
+  const { app, clock, calls } = await ready(t, {
+    config: {},
+    levels: (now, n) => (n === 1 ? nightFile(now) : levelsFile(now)),
+  });
+  assert.match((await app.search(LEVELS, { query: 'road' })).en, /incomplete/);
+  await clock.advance(HOUR + MIN);
+  assert.match((await app.search(LEVELS, { query: 'road' })).en, /- CCC: Testford Roadside/);
+  await clock.advance(DAY);
+  assert.equal(calls[LEVELS].length, 2);
+});
+
+test('a restart during the night keeps the whole list', async (t) => {
+  const disk = memoryDisk();
+  let night = false;
+  const levels = (now) => (night ? nightFile(now) : levelsFile(now));
+  const first = await ready(t, { disk, config: STATIONS, levels });
+  night = true;
+  await first.clock.advance(HOUR + MIN);
+  await first.app.shutdown();
+  const clock = testClock({ start: first.clock.now() + MIN });
+  const second = await setup({ disk, clock, levels, devices: first.gladys.devices });
+  t.after(() => second.app.stop());
+  await second.app.start({ stations: 'AAA1, newmill, Nowhere' });
+  assert.equal(second.app.targets.length, 2);
+  assert.match(status(second.gladys).message.en, /several places match .*: Nowhere\./);
+  assert.match((await second.app.search(LEVELS, { query: 'road' })).en, /- CCC/);
+  await clock.advance(HOUR + MIN);
+  assert.equal(second.calls[LEVELS].length, 1);
+  assert.equal(second.app.targets.length, 2);
+  assert.equal(status(second.gladys).connected, true);
+});
+
+test('a restart after 10 days, at night: the chosen stations are kept, a word waits', async (t) => {
+  const disk = memoryDisk();
+  const first = await ready(t, { disk, config: STATIONS });
+  await first.app.shutdown();
+  const second = await setup({
+    disk,
+    start: T0 + 10 * DAY,
+    levels: (now) =>
+      nightFile(now, [stationItem('AAA1', 'Testford Centre', 2, lastHour(now) - HOUR)]),
+    devices: first.gladys.devices,
+  });
+  t.after(() => second.app.stop());
+  await second.app.start({ stations: 'AAA1, roadside' });
+  assert.deepEqual(
+    second.app.targets.map((x) => x.key),
+    ['aaa1'],
+  );
+  assert.equal(statesOf(second.gladys, `${AAA}:index`).length, 1, 'its value is used');
+  assert.match(status(second.gladys).message.en, /incomplete/);
+  assert.doesNotMatch(status(second.gladys).message.en, /Not found/);
+  await second.clock.advance(MIN);
+  assert.ok(disk.store.value.known.length === 1);
+});
+
+test('/data read after a first partial file: its whole list is used', async (t) => {
+  const disk = memoryDisk();
+  const first = await ready(t, { disk, config: { stations: 'AAA1, BBB' } });
+  await first.app.shutdown();
+  const real = disk.store.load;
+  disk.store.load = async () => ({ status: 'unreadable' });
+  const clock = testClock({ start: T0 + 5 * MIN });
+  const second = await setup({ disk, clock, levels: (now) => nightFile(now) });
+  t.after(() => second.app.stop());
+  await second.app.start({ stations: 'AAA1, road' });
+  await clock.advance(HOUR + MIN);
+  assert.equal(second.calls[LEVELS].length, 1);
+  assert.equal(second.app.targets.length, 0);
+  disk.store.load = real;
+  await clock.advance(11_000);
+  assert.deepEqual(
+    second.app.targets.map((x) => x.key),
+    ['aaa1', 'ccc'],
+  );
+});
+
+test('words are not looked up among the remembered places while the list is not read', async (t) => {
+  const disk = memoryDisk();
+  const first = await ready(t, { disk, config: STATIONS });
+  await first.app.shutdown();
+  disk.copies[LEVELS] = memoryStore();
+  const second = await setup({ disk, start: T0 + MIN });
+  t.after(() => second.app.stop());
+  await second.app.start({ stations: 'Testford' });
+  assert.equal(second.app.targets.length, 0, 'another station may hold the word');
+  await second.app.start({ stations: 'Testford Centre' });
+  assert.equal(second.app.targets.length, 1);
+});
+
+// --- A station renamed -----------------------------------------------------------------
+
+/** AAA1 under another name, and other stations. */
+const renamed = (now, name, more = []) =>
+  stationsFile(now, [stationItem('AAA1', name, 2, lastHour(now)), ...more]);
+
+test('a station renamed by UK-AIR is followed by its code, under each name it had', async (t) => {
+  const disk = memoryDisk();
+  const names = ['Ashworth Grove', 'Ashworth Grange', 'Ashworth Park'];
+  const { app, gladys, clock } = await ready(t, {
+    disk,
+    config: { stations: 'Ashworth Grove' },
+    levels: (now, n) => renamed(now, names[Math.min(n, 3) - 1]),
+  });
+  await clock.advance(2 * HOUR + 3 * MIN);
+  assert.deepEqual(
+    gladys.fake.discoveredDevices.map((d) => [d.external_id, d.name]),
+    [[AAA, 'Air pollution Ashworth Park']],
+  );
+  assert.ok(statesOf(gladys, `${AAA}:index`).length >= 3);
+  assert.doesNotMatch(status(gladys).message.en, /Not found/);
+  await app.start({ stations: 'grange' });
+  assert.equal(app.targets.length, 1, 'a word of a former name');
+  await app.shutdown();
+  const second = await setup({
+    disk,
+    start: clock.now() + MIN,
+    levels: (now) => renamed(now, names[2]),
+  });
+  t.after(() => second.app.stop());
+  await second.app.start({ stations: 'ashworth grove' });
+  assert.equal(second.app.targets[0]?.key, 'aaa1', 'after a restart too');
+});
+
+test('a former name kept in a /data that is read late is not lost', async (t) => {
+  const disk = memoryDisk();
+  const first = await ready(t, {
+    disk,
+    config: STATIONS,
+    levels: (now) => renamed(now, 'Ashworth Grove'),
+  });
+  await first.app.shutdown();
+  const real = disk.store.load;
+  disk.store.load = async () => ({ status: 'unreadable' });
+  const second = await setup({
+    disk,
+    start: T0 + MIN,
+    levels: (now) => renamed(now, 'Ashworth Grange'),
+  });
+  t.after(() => second.app.stop());
+  await second.app.start(STATIONS);
+  await second.clock.advance(HOUR + MIN);
+  assert.equal(second.app.targets[0].name, 'Ashworth Grange');
+  disk.store.load = real;
+  await second.clock.advance(11_000);
+  await second.app.start({ stations: 'Ashworth Grove' });
+  assert.equal(second.app.targets[0]?.key, 'aaa1');
+});
+
+test('a former name that another station has now: said, never one of the two at random', async (t) => {
+  const { app, gladys, clock } = await ready(t, {
+    config: { stations: 'Ashworth Grove' },
+    levels: (now, n) =>
+      n === 1
+        ? renamed(now, 'Ashworth Grove')
+        : renamed(now, 'Ashworth Grange', [stationItem('NEW', 'Ashworth Grove', 2, lastHour(now))]),
+  });
+  await clock.advance(HOUR + MIN);
+  assert.equal(app.targets.length, 0);
+  assert.match(status(gladys).message.en, /several places match .*code.*: Ashworth Grove\./);
+  await app.start({ stations: 'AAA1' });
+  assert.equal(app.targets[0].key, 'aaa1');
+});
+
+// --- A corrected value, an older one, new words ------------------------------------------
+
+test('an index corrected for the same hour: the device follows, the scene starts once', async (t) => {
+  let index = 2;
+  let hour = lastHour(T0);
+  const { gladys, clock } = await ready(t, {
+    config: STATIONS,
+    levels: (now) => stationsFile(now, [stationItem('AAA1', 'Testford Centre', index, hour)]),
+  });
+  const values = () => statesOf(gladys, `${AAA}:index`).map((s) => s.state);
+  const next = async (value) => {
+    index = value;
+    await clock.advance(HOUR + MIN);
+  };
+  // The next reads all find the same date, current for 4 hours.
+  hour = T0 + HOUR;
+  await next(2);
+  await next(8);
+  assert.deepEqual(values(), [2, 2, 8]);
+  assert.equal(statesOf(gladys, `${AAA}:index`).at(-1).created_at, undefined);
+  assert.equal(statesOf(gladys, `${AAA}:band`).at(-1).text, 'High');
+  assert.equal(statesOf(gladys, `${AAA}:measured-at`).length, 2, 'the time did not change');
+  assert.equal(events(gladys).length, 1);
+  await next(2);
+  await next(8);
+  assert.deepEqual(values(), [2, 2, 8, 2, 8]);
+  assert.equal(events(gladys).length, 1, 'the same measurement: told once');
+});
+
+test('an index corrected down, then high again an hour later: a new rise', async (t) => {
+  let index = 2;
+  let hour = T0 - 45 * MIN;
+  const { gladys, clock } = await ready(t, {
+    config: STATIONS,
+    levels: (now) => stationsFile(now, [stationItem('AAA1', 'Testford Centre', index, hour)]),
+  });
+  const next = async (value, at) => {
+    [index, hour] = [value, at];
+    await clock.advance(HOUR + MIN);
+  };
+  await next(8, T0);
+  await next(2, T0);
+  await next(8, T0 + HOUR);
+  assert.deepEqual(
+    events(gladys).map((e) => [e.level, e.previous_level]),
+    [
+      ['high', 'low'],
+      ['high', 'low'],
+    ],
+  );
+});
+
+test('low for an hour, then corrected up: a rise, whatever was told for the hour before', async (t) => {
+  let index = 2;
+  let hour = T0 - 45 * MIN;
+  const { gladys, clock } = await ready(t, {
+    config: STATIONS,
+    levels: (now) => stationsFile(now, [stationItem('AAA1', 'Testford Centre', index, hour)]),
+  });
+  for (const [value, at, count] of [
+    [8, T0, 1],
+    [2, T0 + HOUR, 1],
+    [8, T0 + HOUR, 2],
+  ]) {
+    [index, hour] = [value, at];
+    await clock.advance(HOUR + MIN);
+    assert.equal(events(gladys).length, count);
+  }
+});
+
+test('a measurement older than the last one: neither published nor told', async (t) => {
+  let file = (now) => levelsFile(now, 2);
+  const { gladys, clock } = await ready(t, { config: STATIONS, levels: (now) => file(now) });
+  file = (now) => levelsFile(now - 2 * HOUR, 9);
+  await clock.advance(HOUR + 3 * MIN);
+  assert.equal(statesOf(gladys, `${AAA}:index`).length, 1);
+  assert.equal(events(gladys).length, 0);
+});
+
+test('a level with new words: its index is used, the scene starts, the log tells it once', async (t) => {
+  const { app, gladys, clock } = await ready(t, {
+    config: STATIONS,
+    levels: (now, n) =>
+      n === 1
+        ? levelsFile(now)
+        : stationsFile(now, [
+            stationItem('AAA1', 'Testford Centre', 8, lastHour(now), {
+              text: 'Current Pollution level is Elevated at index 8',
+            }),
+          ]),
+  });
+  const logs = [];
+  app.logger = { ...app.logger, warn: (text) => logs.push(text) };
+  await clock.advance(3 * HOUR + 5 * MIN);
+  assert.equal(statesOf(gladys, `${AAA}:band`).at(-1).text, 'High');
+  assert.equal(events(gladys).length, 1);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /"Elevated"/);
+  for (let n = 0; n < 50; n += 1) app.unknownWording(`w${n}`);
+  assert.equal(logs.length, 20, 'bounded');
+});
+
+// --- Guards ------------------------------------------------------------------------------
+
+test('stopped between two files: the second one is not read', async (t) => {
+  const { app, calls } = await setup();
+  t.after(() => app.stop());
+  const real = app.fetchImpl;
+  app.fetchImpl = async (...args) => {
+    const answer = await real(...args);
+    app.stop();
+    return answer;
+  };
+  await app.start({ stations: 'AAA1', forecast_places: 'Testford' });
+  assert.deepEqual([calls[LEVELS].length, calls[FORECAST].length], [1, 0]);
+});
+
+test('closed while a step waits: nothing is read', async () => {
+  const { app, calls } = await setup({ config: STATIONS });
+  app.config = { stations: ['AAA1'], places: [] };
+  app.closed = true;
+  await app.tick();
+  assert.equal(calls[LEVELS].length, 0);
+});
+
+test('ticks do not queue up behind a slow read', async (t) => {
+  const { app, clock } = await setup({ config: STATIONS });
+  t.after(() => app.stop());
+  const real = app.fetchImpl;
+  let release;
+  app.fetchImpl = async (...args) => {
+    await new Promise((resolve) => (release = resolve));
+    return real(...args);
+  };
+  const started = app.start(STATIONS);
+  await clock.advance(MIN + 1);
+  let steps = 0;
+  const step = app.step.bind(app);
+  app.step = (generation) => {
+    steps += 1;
+    return step(generation);
+  };
+  await clock.advance(10 * MIN);
+  release();
+  await started;
+  await app.chain;
+  assert.equal(steps, 1);
+});
+
+test('"Scan" publishes the devices again even when nothing changed', async (t) => {
+  const { app, gladys, clock, calls } = await ready(t, { config: STATIONS });
+  let published = 0;
+  const real = gladys.publishDiscoveredDevices.bind(gladys);
+  gladys.publishDiscoveredDevices = (devices) => {
+    published += 1;
+    return real(devices);
+  };
+  await clock.advance(HOUR + MIN);
+  assert.equal(calls[LEVELS].length, 2);
+  assert.equal(published, 0, 'nothing changed');
+  await app.scan();
+  assert.equal(published, 1);
+});
+
+test('shut down while /data is being read: nothing starts afterwards', async () => {
+  const disk = memoryDisk();
+  let answer;
+  disk.store.load = () => new Promise((resolve) => (answer = resolve));
+  const { app, clock } = await setup({ disk, config: STATIONS, init: false });
+  const loading = app.init();
+  await app.shutdown();
+  answer({ status: 'unreadable' });
+  await loading;
+  assert.equal(clock.pending, 0, 'no new try');
+  assert.equal(app.storeReady, false);
+});
+
 // --- Configuration -----------------------------------------------------------------------
 
 test('places by code, name or words; commas inside a name; unknown and ambiguous ones said', async (t) => {
@@ -756,7 +1240,7 @@ test('places by code, name or words; commas inside a name; unknown and ambiguous
       'Testford Centre',
       "Newmill St Paul's",
       'Sea Bay, Mill Island (Beach)',
-      'Great Mill',
+      'GREAT MILL',
       'Testford Castle',
     ],
   );
@@ -767,7 +1251,11 @@ test('20 stations and 10 places at most', async (t) => {
   const many = (n) => Array.from({ length: n }, (_, i) => `P${i}`);
   const { app, gladys } = await ready(t, {
     config: { stations: many(25).join(','), forecast_places: many(12).join(';') },
-    levels: (now) => rss(many(25).map((p) => stationItem(p, `Name ${p}`, 2, lastHour(now)))),
+    levels: (now) =>
+      stationsFile(
+        now,
+        many(25).map((p) => stationItem(p, `Name ${p}`, 2, lastHour(now))),
+      ),
     forecast: (now) => rss(many(12).map((p) => placeItem(p, [2], lastIssue(now)))),
   });
   assert.equal(app.targets.length, 30);
@@ -902,7 +1390,7 @@ test('"Search" with nothing chosen reads the list once, at the usual pace', asyn
   assert.equal(calls[FORECAST].length, 1);
   ok = true;
   await clock.advance(16 * MIN);
-  assert.match((await app.search(FORECAST, { query: 'mill' })).en, /- Great Mill/);
+  assert.match((await app.search(FORECAST, { query: 'mill' })).en, /- GREAT_MILL\n- GREAT MILL\n/);
   await clock.advance(2 * DAY);
   assert.equal(calls[FORECAST].length, 2, 'the list is there: nothing more to read');
   assert.equal(calls[LEVELS].length, 0);

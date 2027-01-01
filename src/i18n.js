@@ -47,6 +47,11 @@ export const T = {
     en: 'First read of UK-AIR to come.',
     fr: 'Première lecture de UK-AIR à venir.',
   },
+  // The status and the search button.
+  incomplete: (next) => ({
+    en: `The list of stations is incomplete (every night, UK-AIR publishes only a few of them for about an hour): next read from ${ukTime(next)}.`,
+    fr: `La liste des stations est incomplète (chaque nuit, UK-AIR n'en publie que quelques-unes pendant une heure environ) : prochaine lecture à partir du ${ukTime(next)}.`,
+  }),
   stations: (count, current) => ({
     en: `Measurement stations: ${count}, with a current index: ${current}.`,
     fr: `Stations de mesure : ${count}, avec un indice actuel : ${current}.`,
@@ -69,8 +74,8 @@ export const T = {
     fr: `Sans valeur actuelle (rien n'est publié) : ${names.join(', ')}.`,
   }),
   unresolved: (entries) => ({
-    en: `Not found, or several places match (use the search button): ${entries.join('; ')}.`,
-    fr: `Introuvable, ou plusieurs lieux correspondent (utilisez le bouton de recherche) : ${entries.join(' ; ')}.`,
+    en: `Not found, or several places match (use the search button, and the code of a station): ${entries.join('; ')}.`,
+    fr: `Introuvable, ou plusieurs lieux correspondent (utilisez le bouton de recherche, et le code d'une station) : ${entries.join(' ; ')}.`,
   }),
   tooMany: (stations, places) => ({
     en: `Only the first ${stations} stations and ${places} forecast places are used.`,

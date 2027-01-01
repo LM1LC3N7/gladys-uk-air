@@ -1,9 +1,9 @@
 // -----------------------------------------------------------------------------
 // Mutation check of the guards (not part of the image, not run by the CI):
-// each mutant of scripts/mutants.json is applied to its own copy of the
-// repository (in a fresh temporary directory, node_modules copied, never
-// installed), the test files are run, and the whole process group is killed at
-// the deadline. A guard whose mutant survives needs a test; a mutant must make
+// each mutant of scripts/mutants.json is applied, one at a time, to a copy of
+// the repository (in a fresh temporary directory, node_modules copied, never
+// installed), the test files are run, and then the file is put back. `timeout`
+// bounds each run from the outside, and the process group is killed after it. A guard whose mutant survives needs a test; a mutant must make
 // a test FAIL, never hang.
 // Run: node scripts/mutants.mjs [indexes, e.g. 3,7]   (one at a time; use memcap)
 // -----------------------------------------------------------------------------
@@ -24,13 +24,15 @@ const TESTS = readdirSync(join(REPO, 'test'))
       !['manifest.test.js', 'release.test.js', 'realclock.test.js'].includes(f),
   )
   .map((f) => `test/${f}`);
-const DEADLINE = 150_000;
+/** Seconds for `timeout`; the script itself waits a little longer. */
+const DEADLINE = 120;
 
 function run(dir) {
   return new Promise((resolve) => {
     // eslint-disable-next-line no-unused-vars
     const { NODE_TEST_CONTEXT, ...env } = process.env;
-    const child = spawn(process.execPath, ['--test', '--test-timeout=30000', ...TESTS], {
+    const command = [process.execPath, '--test', '--test-timeout=30000', ...TESTS];
+    const child = spawn('timeout', ['-k', '5', String(DEADLINE), ...command], {
       cwd: dir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -39,17 +41,20 @@ function run(dir) {
     let out = '';
     child.stdout.on('data', (c) => (out += c));
     child.stderr.on('data', (c) => (out += c));
-    const timer = setTimeout(() => {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        // already gone
-      }
-      resolve({ code: 'HUNG', out });
-    }, DEADLINE);
+    const timer = setTimeout(
+      () => {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // already gone
+        }
+        resolve({ code: 'HUNG', out });
+      },
+      (DEADLINE + 10) * 1000,
+    );
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, out });
+      resolve({ code: code === 124 || code === 137 ? 'HUNG' : code, out });
     });
   });
 }
@@ -60,10 +65,11 @@ const base = mkdtempSync(join(tmpdir(), 'uk-air-mutants-'));
 try {
   // The unmutated copy first: a suite already red would mark every mutant
   // "killed".
-  const clean = mkdtempSync(join(base, 'clean-'));
-  cpSync(REPO, clean, { recursive: true, filter: (src) => basename(src) !== '.git' });
-  const baseline = await run(clean);
-  rmSync(clean, { recursive: true, force: true });
+  // A real copy of everything, node_modules included: never a link to the
+  // shared repository (an `npm ci` in a copy would empty it).
+  const dir = join(base, 'copy');
+  cpSync(REPO, dir, { recursive: true, filter: (src) => basename(src) !== '.git' });
+  const baseline = await run(dir);
   if (baseline.code !== 0) {
     console.log(`baseline ${baseline.code === 'HUNG' ? 'HUNG' : 'FAILED'}: fix the suite first`);
     console.log(baseline.out.slice(0, 1500)); // the first lines tell why
@@ -72,30 +78,23 @@ try {
   for (const [i, m] of list.entries()) {
     if (baselineRed) break;
     if (only && !only.has(i)) continue;
-    const dir = mkdtempSync(join(base, 'm-'));
-    try {
-      // A real copy of everything, node_modules included: never a link to the
-      // shared repository (an `npm ci` in a copy would empty it).
-      cpSync(REPO, dir, {
-        recursive: true,
-        filter: (src) => basename(src) !== '.git',
-      });
-      const file = join(dir, m.file);
-      const text = readFileSync(file, 'utf8');
-      const n = text.split(m.from).length - 1;
-      if (n !== 1) {
-        console.log(`#${i} BADMATCH(${n}) ${m.name}`);
-        survivors += 1;
-        continue;
-      }
-      writeFileSync(file, text.replace(m.from, m.to));
-      const { code } = await run(dir);
-      const verdict = code === 0 ? 'SURVIVED' : code === 'HUNG' ? 'HUNG' : 'killed';
-      if (verdict !== 'killed') survivors += 1;
-      console.log(`#${i} ${verdict} ${m.name}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    const file = join(dir, m.file);
+    const text = readFileSync(file, 'utf8');
+    const n = text.split(m.from).length - 1;
+    if (n !== 1) {
+      console.log(`#${i} BADMATCH(${n}) ${m.name}`);
+      survivors += 1;
+      continue;
     }
+    writeFileSync(
+      file,
+      text.replace(m.from, () => m.to),
+    );
+    const { code } = await run(dir);
+    writeFileSync(file, text);
+    const verdict = code === 0 ? 'SURVIVED' : code === 'HUNG' ? 'HUNG' : 'killed';
+    if (verdict !== 'killed') survivors += 1;
+    console.log(`#${i} ${verdict} ${m.name}`);
   }
 } finally {
   rmSync(base, { recursive: true, force: true });

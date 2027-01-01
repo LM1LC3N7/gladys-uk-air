@@ -29,6 +29,7 @@ import {
   LEVELS_SPREAD,
   MAX_PLACES,
   MAX_STATIONS,
+  MAX_WORDINGS,
   OUTAGE_FAILURES,
   PAUSE_BASE,
   PAUSE_GROWTH_MAX,
@@ -40,10 +41,28 @@ import {
   TRIGGERS,
 } from './constants.js';
 import { currentForecast, currentLevel, deviceOf, idsOf, valuesOf } from './devices.js';
-import { BANDS, exactEntry, hasValue, nearest, parseFeed, rankOf, searchEntries } from './feeds.js';
+import {
+  BANDS,
+  exactEntry,
+  hasValue,
+  isRemoved,
+  mergeStations,
+  nearest,
+  parseFeed,
+  rankOf,
+  searchEntries,
+} from './feeds.js';
 import { SourceError, fetchFeed } from './http.js';
 import { T, attribution, reason } from './i18n.js';
-import { emptyState, loadCopy, loadState, memoryStore, saveCopy, saveState } from './store.js';
+import {
+  emptyState,
+  loadCopy,
+  loadState,
+  memoryStore,
+  saveCopy,
+  saveState,
+  withName,
+} from './store.js';
 
 const defaultTimers = { setInterval, clearInterval, setTimeout, clearTimeout };
 
@@ -106,7 +125,10 @@ export class AirApp {
           kind,
           ...FEEDS[kind],
           copy: copies[kind],
-          /** `{ entries: Map, lastModified }` of the last good file, or null. */
+          /**
+           * `{ entries: Map, lastModified }` of the last good file, or null. For
+           * the stations, the list built from the files (see mergeStations).
+           */
           data: null,
           /** Monotonic instant from which the next read may start. */
           due: -Infinity,
@@ -132,6 +154,8 @@ export class AirApp {
     this.lastStatus = undefined;
     this.lastDiscovered = undefined;
     this.warned = undefined;
+    /** The unknown wordings already told in the log. */
+    this.wordings = new Set();
     this.closed = false;
   }
 
@@ -183,11 +207,20 @@ export class AirApp {
     const wall = this.now();
     const mono = this.monotonic();
     const kept = result.status === 'ok' ? loadState(result.value, wall) : emptyState();
+    for (const [id, names] of this.state.known) {
+      kept.known.set(id, names.reduce(withName, kept.known.get(id)));
+    }
+    this.state.known = kept.known;
     for (const [i, kind] of KINDS.entries()) {
       const feed = this.feeds.get(kind);
       const pace = kept.feeds.get(kind);
-      if (!feed.data && copies[i].status === 'ok') {
-        feed.data = loadCopy(kind, copies[i].value, wall);
+      const copy = copies[i].status === 'ok' ? loadCopy(kind, copies[i].value, wall) : null;
+      if (!feed.data) {
+        feed.data = copy;
+      } else if (copy && !this.isComplete(feed)) {
+        // Only the partial file of the night was read so far.
+        const { entries, lastModified } = feed.data;
+        feed.data = { ...mergeStations(copy, entries, this.lastNames(kind), wall), lastModified };
       }
       if (this.state.feeds.get(kind).askedAt === 0) {
         this.state.feeds.set(kind, pace);
@@ -202,10 +235,11 @@ export class AirApp {
         }
       }
     }
-    for (const [fid, at] of kept.published) {
-      this.state.published.set(fid, Math.max(at, this.state.published.get(fid) ?? 0));
+    for (const [fid, last] of kept.published) {
+      if (last.at > (this.state.published.get(fid)?.at ?? 0)) {
+        this.state.published.set(fid, last);
+      }
     }
-    this.state.known = new Map([...kept.known, ...this.state.known]);
     this.state.alerts = kept.alerts;
   }
 
@@ -324,14 +358,42 @@ export class AirApp {
 
   // --- The chosen places -------------------------------------------------------------
 
-  /** The places of a feed that can be chosen: its last file, then those it no longer holds. */
-  choices(kind) {
-    const entries = this.feeds.get(kind).data?.entries ?? new Map();
+  /** The list of a feed can be searched: read, and not from the partial file of a night only. */
+  isComplete(feed) {
+    return Boolean(feed.data) && (feed.kind === FORECAST || feed.data.complete);
+  }
+
+  /** The places UK-AIR publishes; none while the list is incomplete: nothing is decided on it. */
+  listed(feed) {
+    return this.isComplete(feed)
+      ? [...feed.data.entries.values()].filter((e) => !isRemoved(e))
+      : [];
+  }
+
+  /** The places of a feed remembered in /data: [key, names]. */
+  knownOf(kind) {
     const prefix = `${TYPE_OF[kind]}:`;
-    const gone = [...this.state.known]
-      .filter(([id]) => id.startsWith(prefix) && !entries.has(id.slice(prefix.length)))
-      .map(([id, name]) => ({ key: id.slice(prefix.length), name }));
-    return [...entries.values(), ...gone];
+    return [...this.state.known]
+      .filter(([id]) => id.startsWith(prefix))
+      .map(([id, names]) => [id.slice(prefix.length), names]);
+  }
+
+  /** The same: key -> its last name. */
+  lastNames(kind) {
+    return new Map(this.knownOf(kind).map(([key, names]) => [key, names.at(-1)]));
+  }
+
+  /**
+   * The places of a feed that can be chosen: its list, and the remembered ones,
+   * still in the list or not. Those also answer to the names they had before: a
+   * station keeps its code when UK-AIR renames it.
+   */
+  choices(kind) {
+    const choices = new Map(this.listed(this.feeds.get(kind)).map((e) => [e.key, e]));
+    for (const [key, names] of this.knownOf(kind)) {
+      choices.set(key, { key, name: names.at(-1), ...choices.get(key), former: names });
+    }
+    return [...choices.values()];
   }
 
   /**
@@ -359,8 +421,8 @@ export class AirApp {
               .filter(Boolean);
         for (const part of parts) {
           // Words are only looked up in the whole list, never among the few
-          // places remembered while it is not read.
-          const matches = this.feeds.get(kind).data ? searchEntries(choices, part) : [];
+          // places remembered while it is not read or incomplete.
+          const matches = this.isComplete(this.feeds.get(kind)) ? searchEntries(choices, part) : [];
           const place =
             whole ?? exactEntry(choices, part) ?? (matches.length === 1 ? matches[0] : undefined);
           if (place) {
@@ -377,7 +439,7 @@ export class AirApp {
     }
     for (const target of this.targets) {
       if (hasValue(this.entryOf(target))) {
-        this.state.known.set(target.id, target.name);
+        this.state.known.set(target.id, withName(this.state.known.get(target.id), target.name));
       }
     }
   }
@@ -389,7 +451,7 @@ export class AirApp {
   /** The file of a feed is useful: a place is chosen in it, or a search needs its list. */
   wanted(feed) {
     const entries = feed.kind === LEVELS ? this.config.stations : this.config.places;
-    return entries.length > 0 || (feed.listWanted && !feed.data);
+    return entries.length > 0 || (feed.listWanted && !this.isComplete(feed));
   }
 
   // --- Pacing ------------------------------------------------------------------------
@@ -485,14 +547,21 @@ export class AirApp {
         fetchImpl: this.fetchImpl,
         wallNow: this.now,
       });
-      if (!answer.notModified) {
+      if (answer.notModified) {
+        feed.data.at = this.now();
+      } else {
         let entries;
         try {
-          entries = parseFeed(feed.kind, answer.text, this.now());
+          entries = parseFeed(feed.kind, answer.text, this.now(), (w) => this.unknownWording(w));
         } catch (err) {
           throw new SourceError('answer', err.message);
         }
-        feed.data = { entries, lastModified: answer.lastModified };
+        feed.data = {
+          ...(feed.kind === LEVELS
+            ? mergeStations(feed.data, entries, this.lastNames(LEVELS), this.now())
+            : { entries }),
+          lastModified: answer.lastModified,
+        };
       }
     } catch (err) {
       this.fail(feed, err instanceof SourceError ? err : new SourceError('answer', 'unexpected'));
@@ -544,6 +613,14 @@ export class AirApp {
     }
   }
 
+  /** UK-AIR writes a level with new words: its index is used, and it is told once. */
+  unknownWording(wording) {
+    if (!this.wordings.has(wording) && this.wordings.size < MAX_WORDINGS) {
+      this.wordings.add(wording);
+      this.logger.warn(`Unknown wording of a level, its index is used: "${wording}"`);
+    }
+  }
+
   // --- Gladys devices and states --------------------------------------------------
 
   /** The Discovery tab: the places that had a value once; published when it changed, or on demand. */
@@ -568,7 +645,8 @@ export class AirApp {
 
   /**
    * The values of the devices the user created. `live`: only the values newer
-   * than those Gladys has, as new values (a scene may react). Otherwise (a
+   * than those Gladys has (or corrected by UK-AIR for the same date), as new
+   * values (a scene may react). Otherwise (a
    * connection, a device just created) the values Gladys already had, and
    * those of a device it never had a value for, with their date: an old value
    * is never presented as new. Until /data was read, everything is dated.
@@ -589,8 +667,10 @@ export class AirApp {
       const ids = idsOf(this.gladys, target);
       for (const [key, value, time] of valuesOf(target, this.entryOf(target), wall)) {
         const fid = ids.feature(key);
-        const previous = this.state.published.get(fid) ?? 0;
-        const isNew = time > previous;
+        const last = this.state.published.get(fid);
+        const previous = last?.at ?? 0;
+        const given = value.state ?? value.text;
+        const isNew = time > previous || given !== last.value;
         if (!created.has(fid) || time < previous || (live ? !isNew : isNew && previous > 0)) {
           continue;
         }
@@ -601,7 +681,7 @@ export class AirApp {
             ? {}
             : { created_at: new Date(Math.min(time, wall)).toISOString() }),
         });
-        marks.push([fid, time]);
+        marks.push([fid, { at: time, value: given }]);
       }
     }
     if (states.length === 0) {
@@ -613,8 +693,8 @@ export class AirApp {
       this.warnOnce(`Publishing the states failed: ${err.message}`);
       return;
     }
-    for (const [fid, time] of marks) {
-      this.state.published.set(fid, time);
+    for (const [fid, last] of marks) {
+      this.state.published.set(fid, last);
     }
     await this.persist();
   }
@@ -662,14 +742,19 @@ export class AirApp {
     }
   }
 
-  /** The index of a station rose to a higher band. */
+  /**
+   * The index of a station rose to a higher band. `told` is the highest band
+   * seen for one measurement: UK-AIR correcting it down, then up again, does not
+   * start the same scene twice.
+   */
   async stationAlert(target, before) {
     const entry = this.entryOf(target);
     if (!currentLevel(entry, this.now()) || entry.time < before?.at) {
       return before;
     }
     const rank = rankOf(entry.index);
-    if (before && rank > before.rank) {
+    const corrected = entry.time === before?.at;
+    if (before && rank > (corrected ? before.told : before.rank)) {
       const sent = await this.sendEvent(TRIGGERS.POLLUTED, {
         station: idsOf(this.gladys, target).device,
         level: BANDS[rank].key,
@@ -681,7 +766,7 @@ export class AirApp {
         return before;
       }
     }
-    return { at: entry.time, rank };
+    return { at: entry.time, rank, told: corrected ? Math.max(before.told, rank) : rank };
   }
 
   /**
@@ -745,8 +830,8 @@ export class AirApp {
   }
 
   /**
-   * Connected: a chosen place has a current value, or nothing was read yet and
-   * nothing failed.
+   * Connected: a chosen place has a current value, or nothing was read yet (or
+   * only the partial file of the night) and nothing failed.
    */
   statusOf() {
     const wanted = [...this.feeds.values()].filter((feed) => this.wanted(feed));
@@ -756,7 +841,7 @@ export class AirApp {
     const wall = this.now();
     const current = this.targets.filter((t) => valuesOf(t, this.entryOf(t), wall).length > 0);
     const count = (list, type) => list.filter((t) => t.type === type).length;
-    const notRead = wanted.filter((feed) => !feed.data && !this.isDown(feed));
+    const notRead = wanted.filter((feed) => !this.isComplete(feed) && !this.isDown(feed));
     const texts = [];
     if (this.config.stations.length > 0) {
       texts.push(T.stations(count(this.targets, STATION), count(current, STATION)));
@@ -764,8 +849,11 @@ export class AirApp {
     if (this.config.places.length > 0) {
       texts.push(T.places(count(this.targets, PLACE), count(current, PLACE)));
     }
-    if (notRead.length > 0) {
+    if (notRead.some((feed) => !feed.data)) {
       texts.push(T.waiting);
+    }
+    for (const feed of notRead.filter((f) => f.data)) {
+      texts.push(T.incomplete(this.state.feeds.get(feed.kind).dueAt));
     }
     for (const feed of wanted.filter((f) => this.isDown(f))) {
       const pace = this.state.feeds.get(feed.kind);
@@ -774,10 +862,13 @@ export class AirApp {
     }
     const names = (list) => list.map((t) => t.name);
     const read = this.targets.filter((t) => this.feeds.get(KIND_OF[t.type]).data);
-    const missing = read.filter((t) => !this.entryOf(t));
-    const silent = read.filter((t) => this.entryOf(t) && !current.includes(t));
-    // Before its list is read, a name cannot be found yet: not a mistake.
-    const unknown = this.unresolved.filter((u) => this.feeds.get(u.kind).data);
+    // A station only after a day without it; a forecast place has no partial file.
+    const missing = read.filter((t) =>
+      t.type === STATION ? isRemoved(this.entryOf(t)) : !this.entryOf(t),
+    );
+    const silent = read.filter((t) => !missing.includes(t) && !current.includes(t));
+    // Before its whole list is read, a name cannot be found yet: not a mistake.
+    const unknown = this.unresolved.filter((u) => this.isComplete(this.feeds.get(u.kind)));
     for (const [list, text] of [
       [names(missing), T.missing],
       [names(silent), T.silent],
@@ -861,14 +952,15 @@ export class AirApp {
     const query = String(fields?.query ?? '')
       .trim()
       .slice(0, 80);
-    if (!feed.data) {
+    if (!this.isComplete(feed)) {
       feed.listWanted = true;
       await this.stepNow();
-      if (!feed.data) {
-        return T.noList(this.nextRead(feed));
+      if (!this.isComplete(feed)) {
+        const next = this.nextRead(feed);
+        return feed.data ? T.incomplete(next) : T.noList(next);
       }
     }
-    const entries = [...feed.data.entries.values()];
+    const entries = this.listed(feed);
     const line = (e, more = '') => same(`- ${e.code ? `${e.code}: ` : ''}${e.name}${more}`);
     if (query) {
       const found = searchEntries(entries, query);

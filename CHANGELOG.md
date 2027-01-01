@@ -17,5 +17,9 @@ the notes of the version's GitHub Release.
   scene triggers ("Polluted air at a station", "Polluted air forecast"), and
   buttons to test, and to find stations and forecast places by name or near
   the house.
+- The file of a few stations that UK-AIR publishes for about an hour each night
+  does not make the other stations look removed: that is only said after 24 hours
+  at least.
+- A station renamed by UK-AIR is recognized by its code.
 
 [Unreleased]: https://github.com/LM1LC3N7/gladys-uk-air/commits/main

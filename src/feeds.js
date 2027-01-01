@@ -2,11 +2,12 @@
 // The two RSS files of UK-AIR -> plain entries. Pure: `now` is a parameter.
 //
 // The values are in the HTML of each description. The reading is strict: a
-// wording that is not exactly the expected one is an unknown value, never a
+// line that is not exactly the expected one is an unknown value, never a
 // guess, never 0. Everything read is data, never an object key (Maps only).
 //
 // A station:  { key: 'acth', code: 'ACTH', name, lat, lon, index, time }
 //             index 1 to 10, or null (unknown); time in ms
+//             missed: whole files in a row without it (absent: 0)
 // A place:    { key: 'york-1a2b3c', raw: 'YORK', name: 'York', lat, lon,
 //               issue, days: [2, 2, null, 3, 3] }
 //             days[0] is the UK day of `issue` (ms)
@@ -16,13 +17,18 @@
 import { createHash } from 'node:crypto';
 import { searchable } from './config.js';
 import {
+  ABSENT_READS,
   FORECAST,
   FORECAST_FUTURE,
   LEVELS,
   LEVEL_FUTURE,
+  LIST_MAX_AGE,
+  LIST_MAX_STATIONS,
   MAX_ITEMS,
   MAX_ITEM_LENGTH,
   OLDEST_BELIEVED,
+  SIZES_KEPT,
+  SMALL_FILE,
 } from './constants.js';
 import { addDays, parseDate, ukDay, weekday } from './time.js';
 
@@ -131,16 +137,24 @@ const linesOf = (description) =>
   (description ?? '').split(/<br ?\/?>/).map((line) => decode(line).trim());
 
 /**
- * "Current Pollution level is Low at index 2" -> 2. The band and the number
- * must agree; anything else is unknown (null).
+ * "Current Pollution level is Low at index 2" -> 2. The level comes from the
+ * number: the official bands follow from it, so a new wording must not lose an
+ * alert; it is given to `onWording`. A known band that contradicts the number,
+ * or any other line, is unknown (null).
  */
-export function readIndex(line) {
-  const m = /^Current Pollution level is (Low|Moderate|High|Very High) at index (\d{1,2})$/i.exec(
-    line ?? '',
-  );
+export function readIndex(line, onWording = () => {}) {
+  const m = /^Current Pollution level is (\S.{0,39}) at index (\d{1,2})$/i.exec(line ?? '');
   const index = m ? Number(m[2]) : NaN;
-  const band = BANDS[rankOf(index)];
-  return band && band.label.toLowerCase() === m[1].toLowerCase() ? index : null;
+  if (!isIndex(index)) {
+    return null;
+  }
+  const wording = cleanText(m[1]);
+  const known = BANDS.findIndex((b) => b.label.toLowerCase() === wording.toLowerCase());
+  if (known < 0) {
+    onWording(wording);
+    return index;
+  }
+  return known === rankOf(index) ? index : null;
 }
 
 /**
@@ -165,7 +179,7 @@ export function readDays(line, first) {
 const believable = (time, now, ahead) =>
   Number.isFinite(time) && time >= OLDEST_BELIEVED && time <= now + ahead;
 
-function readStation(item, now) {
+function readStation(item, now, onWording) {
   const code = /[?&]f_site_id=([A-Za-z0-9_-]{1,12})(?:&|$)/.exec(tag(item, 'link') ?? '')?.[1];
   const name = cleanText(tag(item, 'title'));
   if (!code || !name) {
@@ -179,7 +193,7 @@ function readStation(item, now) {
     code: code.toUpperCase(),
     name,
     ...position(lines[0]),
-    index: dated && lines.length === 2 ? readIndex(lines[1]) : null,
+    index: dated && lines.length === 2 ? readIndex(lines[1], onWording) : null,
     time: dated ? time : 0,
   };
 }
@@ -203,6 +217,25 @@ function readPlace(item, now) {
   };
 }
 
+/**
+ * Places shown under the same name ("GREAT YARMOUTH" and "GREAT_YARMOUTH") take
+ * their exact spelling as their name, so that each can be told and chosen.
+ */
+function tellApart(entries) {
+  const byName = new Map();
+  for (const entry of entries.values()) {
+    byName.set(entry.name, [...(byName.get(entry.name) ?? []), entry]);
+  }
+  for (const twins of byName.values()) {
+    if (twins.length > 1) {
+      for (const entry of twins) {
+        entry.name = entry.raw;
+      }
+    }
+  }
+  return entries;
+}
+
 // --- The files -------------------------------------------------------------------------
 
 /** An entry with at least one value that can be used. */
@@ -212,8 +245,9 @@ export const hasValue = (entry) =>
 /**
  * A file -> Map(key -> entry). Throws when it is not the whole RSS file, or
  * holds no usable value at all (a fault of the source, never "no pollution").
+ * `onWording` gets each level written with unknown words.
  */
-export function parseFeed(kind, text, now) {
+export function parseFeed(kind, text, now, onWording) {
   const body = text.trim();
   if (!/^(?:\ufeff)?(?:<\?xml[^>]{0,200}\?>\s{0,100})?<rss[\s>]/.test(body)) {
     throw new Error('not an RSS file');
@@ -232,7 +266,8 @@ export function parseFeed(kind, text, now) {
       break;
     }
     at = end + 7;
-    const entry = end - start <= MAX_ITEM_LENGTH ? read(body.slice(start + 6, end), now) : null;
+    const entry =
+      end - start <= MAX_ITEM_LENGTH ? read(body.slice(start + 6, end), now, onWording) : null;
     // Twice the same place: the first one that says something.
     if (entry && !hasValue(entries.get(entry.key))) {
       entries.set(entry.key, entry);
@@ -242,7 +277,55 @@ export function parseFeed(kind, text, now) {
   if (!usable) {
     throw new Error('no usable value in the file');
   }
-  return entries;
+  return kind === FORECAST ? tellApart(entries) : entries;
+}
+
+/** The station is no longer published: absent for 24 hours at least (see ABSENT_READS). */
+export const isRemoved = (entry) => (entry?.missed ?? 0) >= ABSENT_READS;
+
+/**
+ * A new file of the stations put into the list kept so far, as a partial file
+ * (see SIZES_KEPT) must not empty it. A station that is not in the file stays,
+ * with its last value and its date, until it is removed. `known` (key -> name):
+ * the chosen stations, followed even when the list never held them.
+ *
+ * `previous` and the result: { entries, complete, sizes, at }
+ *   complete  a whole file is in it: names may be looked up in it
+ *   sizes     the number of stations of the last files
+ *   at        when the last file was read (wall clock)
+ */
+export function mergeStations(previous, file, known, now) {
+  const before = previous && now - previous.at <= LIST_MAX_AGE ? previous : undefined;
+  const sizes = [...(before?.sizes ?? []), file.size].slice(-SIZES_KEPT);
+  const partial =
+    file.size < Math.max(...sizes) / 2 || (sizes.length < SIZES_KEPT && file.size < SMALL_FILE);
+  const absent = new Map(
+    [...known].map(([key, name]) => [
+      key,
+      { key, code: key.toUpperCase(), name, lat: null, lon: null, index: null, time: 0 },
+    ]),
+  );
+  for (const [key, entry] of before?.entries ?? []) {
+    absent.set(key, entry);
+  }
+  const all = [...file.values()];
+  for (const [key, entry] of absent) {
+    const missed = Math.min(ABSENT_READS, (entry.missed ?? 0) + (partial ? 0 : 1));
+    if (!file.has(key) && (missed < ABSENT_READS || known.has(key))) {
+      all.push({ ...entry, missed });
+    }
+  }
+  if (all.length > LIST_MAX_STATIONS) {
+    // The chosen stations first, then those of the file, then the last seen.
+    const order = (e) => (known.has(e.key) ? -1 : (e.missed ?? 0));
+    all.sort((a, b) => order(a) - order(b));
+  }
+  return {
+    entries: new Map(all.slice(0, LIST_MAX_STATIONS).map((e) => [e.key, e])),
+    complete: !partial || before?.complete === true,
+    sizes,
+    at: now,
+  };
 }
 
 // --- The copy kept in /data ------------------------------------------------------------
@@ -251,7 +334,7 @@ export function parseFeed(kind, text, now) {
 export const toRows = (kind, entries) =>
   [...entries.values()].map((e) =>
     kind === LEVELS
-      ? [e.code, e.name, e.lat, e.lon, e.index, e.time]
+      ? [e.code, e.name, e.lat, e.lon, e.index, e.time, e.missed ?? 0]
       : [e.raw, e.lat, e.lon, e.issue, e.days],
   );
 
@@ -260,12 +343,13 @@ const coordinate = (v) => (typeof v === 'number' && Math.abs(v) <= 90 ? v : null
 /** Rows read back from /data, every part checked -> Map(key -> entry). */
 export function fromRows(kind, rows, now) {
   const entries = new Map();
-  for (const row of Array.isArray(rows) ? rows.slice(0, MAX_ITEMS) : []) {
+  const max = kind === LEVELS ? LIST_MAX_STATIONS : MAX_ITEMS;
+  for (const row of Array.isArray(rows) ? rows.slice(0, max) : []) {
     if (!Array.isArray(row)) {
       continue;
     }
     if (kind === LEVELS) {
-      const [code, rawName, lat, lon, index, time] = row;
+      const [code, rawName, lat, lon, index, time, missed] = row;
       const name = cleanText(rawName);
       if (typeof code === 'string' && /^[A-Z0-9_-]{1,12}$/.test(code) && name) {
         const dated = believable(time, now, LEVEL_FUTURE);
@@ -277,6 +361,9 @@ export function fromRows(kind, rows, now) {
           lon: coordinate(lon),
           index: dated && isIndex(index) ? index : null,
           time: dated ? time : 0,
+          ...(Number.isInteger(missed) && missed > 0
+            ? { missed: Math.min(ABSENT_READS, missed) }
+            : {}),
         });
       }
     } else {
@@ -299,10 +386,13 @@ export function fromRows(kind, rows, now) {
       }
     }
   }
-  return entries;
+  return kind === FORECAST ? tellApart(entries) : entries;
 }
 
 // --- Finding a place ---------------------------------------------------------------------
+
+/** The names of an entry: the one of the file, then those it had before (`former`). */
+const namesOf = (e) => [e.name, ...(e.former ?? [])];
 
 /** The entries whose name (or code) holds every word of the query. */
 export function searchEntries(entries, query) {
@@ -310,19 +400,24 @@ export function searchEntries(entries, query) {
   return words.length === 0
     ? []
     : entries.filter((e) => {
-        const haystack = ` ${searchable(`${e.code ?? ''} ${e.name}`)}`;
-        return words.every((w) => haystack.includes(` ${w}`));
+        return namesOf(e).some((name) => {
+          const haystack = ` ${searchable(`${e.code ?? ''} ${name}`)}`;
+          return words.every((w) => haystack.includes(` ${w}`));
+        });
       });
 }
 
-/** The one entry a text names exactly: its code, its exact name, its name less the signs. */
+/**
+ * The one entry a text names exactly: its code, its exact name, its name less
+ * the signs. Two entries for the same text: none, never one at random.
+ */
 export function exactEntry(entries, text) {
   const lower = text.toLowerCase();
   const plain = searchable(text);
   for (const same of [
     (e) => e.key === lower,
-    (e) => (e.raw ?? e.name).toLowerCase() === lower,
-    (e) => searchable(e.name) === plain,
+    (e) => [e.raw ?? e.name, ...(e.former ?? [])].some((n) => n.toLowerCase() === lower),
+    (e) => namesOf(e).some((n) => searchable(n) === plain),
   ]) {
     const found = entries.filter(same);
     if (found.length === 1) {

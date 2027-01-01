@@ -9,10 +9,25 @@ import * as fs from 'node:fs/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FORECAST, LEVELS, PAUSE_MAX } from '../src/constants.js';
-import { parseFeed } from '../src/feeds.js';
-import { FileStore, emptyState, loadCopy, loadState, saveCopy, saveState } from '../src/store.js';
-import { AAA, DAY, HOUR, T0, forecastFile, until } from './helpers/fixtures.js';
+import {
+  FORECAST,
+  LEVELS,
+  LIST_MAX_AGE,
+  LIST_MAX_STATIONS,
+  MAX_STORE_BYTES,
+  PAUSE_MAX,
+} from '../src/constants.js';
+import { mergeStations, parseFeed } from '../src/feeds.js';
+import {
+  FileStore,
+  emptyState,
+  loadCopy,
+  loadState,
+  saveCopy,
+  saveState,
+  withName,
+} from '../src/store.js';
+import { AAA, DAY, HOUR, T0, forecastFile, levelsFile, until } from './helpers/fixtures.js';
 import { testClock } from './kit/index.mjs';
 
 async function tempDir(t) {
@@ -116,21 +131,25 @@ test('the state read back is checked: dates, ids, levels', () => {
         ['constructor', { askedAt: 1 }],
       ],
       published: [
-        [`${AAA}:index`, T0],
-        [`${AAA}:index\nx`, T0],
-        [`${AAA}:band`, 'x'],
-        ['__proto__', T0],
+        [`${AAA}:index`, { at: T0, value: 2, more: 1 }],
+        [`${AAA}:index\nx`, { at: T0, value: 2 }],
+        [`${AAA}:band`, { at: 'x', value: 'Low' }],
+        [`${AAA}:measured-at`, { at: T0, value: 'x'.repeat(301) }],
+        [`${AAA}:old`, null],
+        ['__proto__', { at: T0, value: 2 }],
       ],
       known: [
-        ['station:aaa1', 'A'],
-        ['station:', 'B'],
-        ['forecast:x y', 'C'],
-        ['station:bbb', ''],
+        ['station:aaa1', ['1', '2', '', 3, '4', '5', 'A']],
+        ['station:', ['B']],
+        ['forecast:x y', ['C']],
+        ['station:bbb', ['']],
+        ['station:ccc', 'C'],
         'x',
       ],
       alerts: [
         ['station:aaa1', { at: T0, rank: 1, more: 1 }],
         ['station:bbb', { at: T0, rank: 4 }],
+        ['station:ccc', { at: T0, rank: 1, told: 3 }],
         ['forecast:york-1', { day: '2027-01-06', today: 0, tomorrow: 3 }],
         ['forecast:york-2', { day: 'x', today: 0, tomorrow: 3 }],
         ['forecast:york-3', null],
@@ -153,12 +172,19 @@ test('the state read back is checked: dates, ids, levels', () => {
     failingSince: T0 - 1,
   });
   assert.equal(state.feeds.size, 2);
-  assert.deepEqual([...state.published], [[`${AAA}:index`, T0]]);
-  assert.deepEqual([...state.known], [['station:aaa1', 'A']]);
+  assert.deepEqual(
+    [...state.published],
+    [
+      [`${AAA}:index`, { at: T0, value: 2 }],
+      [`${AAA}:measured-at`, { at: T0, value: undefined }],
+    ],
+  );
+  assert.deepEqual([...state.known], [['station:aaa1', ['4', '5', 'A']]], 'the last 5 at most');
   assert.deepEqual(
     [...state.alerts],
     [
-      ['station:aaa1', { at: T0, rank: 1 }],
+      ['station:aaa1', { at: T0, rank: 1, told: 1 }],
+      ['station:ccc', { at: T0, rank: 1, told: 3 }],
       ['forecast:york-1', { day: '2027-01-06', today: 0, tomorrow: 3 }],
     ],
   );
@@ -166,6 +192,45 @@ test('the state read back is checked: dates, ids, levels', () => {
     assert.deepEqual(loadState(raw, T0), emptyState());
   }
   assert.deepEqual(loadState(JSON.parse(JSON.stringify(saveState(state))), T0), state);
+});
+
+test('the names of a place: the last one at the end, 5 at most', () => {
+  assert.deepEqual(withName(undefined, 'A'), ['A']);
+  assert.deepEqual(withName(['A', 'B'], 'A'), ['B', 'A']);
+  assert.deepEqual(withName(['A', 'B', 'C', 'D', 'E'], 'F'), ['B', 'C', 'D', 'E', 'F']);
+});
+
+test('the list of stations read back: its parts checked, nothing once 7 days old', () => {
+  const entries = parseFeed(LEVELS, levelsFile(T0), T0);
+  const data = {
+    ...mergeStations(undefined, entries, new Map([['gone', 'Gone']]), T0),
+    lastModified: undefined,
+  };
+  assert.equal(data.entries.get('gone').missed, 1);
+  const raw = JSON.parse(JSON.stringify(saveCopy(LEVELS, data)));
+  const back = loadCopy(LEVELS, raw, T0 + HOUR);
+  assert.deepEqual([back.complete, back.sizes, back.at], [true, [63], T0]);
+  assert.equal(back.entries.get('gone').missed, 1);
+  assert.equal(back.entries.size, 64);
+  assert.ok(loadCopy(LEVELS, raw, T0 + LIST_MAX_AGE));
+  assert.equal(loadCopy(LEVELS, raw, T0 + LIST_MAX_AGE + 1), null);
+  assert.equal(loadCopy(LEVELS, { ...raw, at: undefined }, T0), null);
+  assert.equal(loadCopy(LEVELS, { ...raw, at: T0 + DAY }, T0).at, T0, 'a clock set back');
+  const odd = loadCopy(LEVELS, { ...raw, complete: 1, sizes: ['x', -1, 1e9, 5, 2.5] }, T0);
+  assert.deepEqual([odd.complete, odd.sizes], [false, [5]]);
+  assert.deepEqual(loadCopy(LEVELS, { ...raw, sizes: Array(99).fill(7) }, T0).sizes.length, 24);
+});
+
+test('the longest list of stations fits in its file', () => {
+  const items = new Map();
+  for (let i = 0; i < 2_500; i += 1) {
+    const key = `s${i}`.padEnd(12, '0');
+    const [code, name] = [key.toUpperCase(), '\u6f22'.repeat(80)];
+    items.set(key, { key, code, name, lat: 50.1234, lon: -10.1234, index: 10, time: T0 });
+  }
+  const list = mergeStations(undefined, items, new Map(), T0);
+  assert.equal(list.entries.size, LIST_MAX_STATIONS);
+  assert.ok(Buffer.byteLength(JSON.stringify(saveCopy(LEVELS, list))) < MAX_STORE_BYTES);
 });
 
 test('the copy of a feed: read back, or null when it holds nothing usable', () => {

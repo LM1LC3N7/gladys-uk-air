@@ -12,6 +12,10 @@ It brings into Gladys the **Daily Air Quality Index** of the United Kingdom, fro
 
 No account, no key. Gladys 5.3 or later.
 
+Two other integrations are close to this one: **gladys-londonair** (guim31) reads
+the London network, and **gladys-airquality** (prohand) gives the values of the
+CAMS model for the whole world, not measurements of a station.
+
 ## Attribution
 
 © Crown 2027 copyright Defra via uk-air.defra.gov.uk, licenced under the Open Government Licence (OGL).
@@ -37,6 +41,15 @@ place (a town, an airport, a beach...) is not a measurement station.
 
 A word that only one place holds is enough. When several match, the status says
 so and the place is not used.
+
+For a station, the **code** is the safest choice: it stays the same when UK-AIR
+renames the station. A station already chosen by its name is still recognized
+after that, by its code; if another station has taken its former name, the status
+says that several places match and neither is used until you enter the code. A
+forecast place has no code: renamed, it is a new place to choose.
+
+A few forecast places differ only by a sign ("GREAT YARMOUTH" and
+"GREAT_YARMOUTH"): they are shown exactly as UK-AIR writes them.
 
 ## The devices
 
@@ -67,7 +80,10 @@ gives the meaning of each and the health advice:
   only to be told less often.
 - **Polluted air forecast**: the new forecast of the day gives at least
   "Moderate" for today or tomorrow. Once per day announced, when the new
-  forecast is read (between 05:00 and 08:00 UTC as a rule).
+  forecast is read (between 5:00 and 8:00, UK time, as a rule).
+
+If UK-AIR corrects an index for the same hour, the device follows, and the same
+scene does not start twice for that hour.
 
 The first level seen of a place starts nothing. A failed read starts nothing
 either; if the air got worse meanwhile, the scene starts at the first good read.
@@ -78,12 +94,23 @@ You can also use the index itself as a trigger, like any sensor value.
 
 ## What is current
 
-- A measurement older than **3 hours** is no longer current, a forecast issued
+- A measurement older than **4 hours** is no longer current, a forecast issued
   more than **48 hours** ago neither: nothing is published, and the status says
   which place has no current value. Gladys keeps showing the last one it got.
-- A silent station or a text the integration does not know is an unknown value:
-  never 0.
-- A station that UK-AIR removes is named in the status, and its device kept.
+- A silent station or a line the integration does not know is an unknown value:
+  never 0. The band comes from the index: if UK-AIR writes it with a new word, the
+  index is used and the word is written once in the log; if the two contradict
+  each other, the value is unknown.
+- A station missing from the files keeps its last value and its date. It is said
+  to be removed, its device kept, only after at least 24 hours of files without
+  it; failed reads do not count.
+
+### The file of the night
+
+Around 01:00 (UTC), the file of the measurements holds only a few stations for
+about an hour. The integration keeps the list it had (up to 7 days old). If you
+install it at that moment, it has no list yet: the status says that the list is
+incomplete, and the names are looked up at the next read, about an hour later.
 
 ## When UK-AIR is read
 
@@ -92,7 +119,7 @@ whatever the number of places. A file without a chosen place is not read.
 
 - Measurements: every 60 to 70 minutes. UK-AIR publishes them every hour, about
   40 minutes late.
-- Forecast: once a day, from 05:00 UTC plus up to 3 hours at random; then every 3
+- Forecast: once a day, from 5:00, UK time, plus up to 3 hours at random; then every 3
   hours only if the new one is late.
 
 Nothing reads sooner: neither a restart, a new configuration nor a button.

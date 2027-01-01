@@ -7,6 +7,8 @@ import {
   distance,
   exactEntry,
   fromRows,
+  isRemoved,
+  mergeStations,
   nearest,
   parseFeed,
   placeKey,
@@ -32,7 +34,7 @@ import {
 
 test('a station: code, name, position, index, date', () => {
   const entries = parseFeed(LEVELS, levelsFile(T0), T0);
-  assert.equal(entries.size, 3);
+  assert.equal(entries.size, 63);
   assert.deepEqual(entries.get('aaa1'), {
     key: 'aaa1',
     code: 'AAA1',
@@ -45,8 +47,9 @@ test('a station: code, name, position, index, date', () => {
   assert.equal(entries.get('ccc').lon, 0.25, 'east of Greenwich');
 });
 
-test('the index: the exact wording only, band and number agreeing', () => {
-  const line = (text) => readIndex(`Current Pollution level is ${text}`);
+test('the index gives the level: new words are told, a known band that contradicts it is unknown', () => {
+  const told = [];
+  const line = (text) => readIndex(`Current Pollution level is ${text}`, (w) => told.push(w));
   assert.equal(line('Low at index 3'), 3);
   assert.equal(line('Moderate at index 4'), 4);
   assert.equal(line('High at index 9'), 9);
@@ -60,11 +63,21 @@ test('the index: the exact wording only, band and number agreeing', () => {
     'Low at index 2.5',
     'Low at index -1',
     'Low at index 2 (provisional)',
+    'very high at index 9',
+    'Severe at index 0',
+    'Severe at index 11',
+    `${'x'.repeat(41)} at index 5`,
+    'n/a',
     'not available',
     '',
   ]) {
     assert.equal(line(wrong), null, wrong);
   }
+  assert.deepEqual(told, []);
+  assert.equal(line('Severe at index 10'), 10);
+  assert.equal(line('Moderate (new)\u0007 at index 5'), 5);
+  assert.deepEqual(told, ['Severe', 'Moderate (new)']);
+  assert.equal(readIndex('Current Pollution level is Severe at index 9'), 9);
   assert.equal(readIndex('2'), null);
   assert.equal(readIndex(undefined), null);
   assert.deepEqual([1, 3, 4, 6, 7, 9, 10, 0, 11].map(rankOf), [0, 0, 1, 1, 2, 2, 3, -1, -1]);
@@ -117,14 +130,144 @@ test('an unknown wording or date is an unknown value, the other places stay', ()
 test('a date up to 90 minutes ahead is believed (UK summer time written as +0000)', () => {
   const entries = parseFeed(LEVELS, rss([stationItem('S', 'Summer', 2, T0 + 22 * MIN)]), T0);
   assert.equal(entries.get('s').index, 2);
+  const late = parseFeed(
+    LEVELS,
+    rss([
+      stationItem('OK', 'Ok', 2, T0),
+      stationItem('S', 'S', 2, T0 + 91 * MIN),
+      stationItem('B', 'B', 2, T0 + 89 * MIN),
+    ]),
+    T0,
+  );
+  assert.deepEqual([late.get('s').index, late.get('b').index], [null, 2]);
+});
+
+test('a station twice in the file: the first one that has a value; an item too long is skipped', () => {
+  const hour = T0 - 45 * MIN;
+  const long = stationItem('L', 'Long', 2, hour).replace(
+    '<title>',
+    `<x>${'x'.repeat(4000)}</x><title>`,
+  );
+  const entries = parseFeed(
+    LEVELS,
+    rss([
+      stationItem('A', 'A', 2, hour, { text: 'n/a' }),
+      stationItem('A', 'A', 5, hour),
+      stationItem('A', 'A', 8, hour),
+      long,
+    ]),
+    T0,
+  );
+  assert.deepEqual([...entries.keys()], ['a']);
+  assert.equal(entries.get('a').index, 5);
+});
+
+test('a forecast with another sentence, or too far ahead, is unknown', () => {
+  const issue = lastIssue(T0);
+  const other = placeItem('OTHER', [2], issue).replace('index levels are forecast', 'levels were');
+  const entries = parseFeed(
+    FORECAST,
+    rss([
+      placeItem('YORK', [2], issue),
+      other,
+      placeItem('NEXT', [2], issue + 24 * HOUR),
+      placeItem('SOON', [2], T0 + 5 * HOUR),
+    ]),
+    T0,
+  );
+  const days = (raw) => entries.get(placeKey(raw)).days;
+  assert.deepEqual(['YORK', 'OTHER', 'NEXT', 'SOON'].map(days), [[2], [], [], [2]]);
+});
+
+/** `n` stations S0, S1... -> entries. */
+const some = (n, from = 0) =>
+  parseFeed(
+    LEVELS,
+    rss(Array.from({ length: n }, (_, i) => stationItem(`S${from + i}`, `S ${from + i}`, 2, T0))),
+    T0,
+  );
+const NOBODY = new Map();
+
+test('a file under half of the largest of the last 24 is partial: nothing is missed from it', () => {
+  let list = mergeStations(undefined, some(200), NOBODY, T0);
+  assert.equal(list.complete, true);
+  list = mergeStations(list, some(99), NOBODY, T0 + HOUR);
+  assert.deepEqual([list.entries.size, list.complete], [200, true]);
+  assert.equal(list.entries.get('s150').missed, 0);
+  assert.equal(list.entries.get('s150').index, 2, 'its last value');
+  list = mergeStations(list, some(100), NOBODY, T0 + 2 * HOUR);
+  assert.equal(list.entries.get('s150').missed, 1, 'half is a whole file');
+  list = mergeStations(list, some(200), NOBODY, T0 + 3 * HOUR);
+  assert.equal(list.entries.get('s150').missed, undefined, 'back: counted from zero');
+});
+
+test('a first file under 50 stations is partial; a small network is a whole list after 24 files', () => {
+  assert.equal(mergeStations(undefined, some(50), NOBODY, T0).complete, true);
+  let list;
+  for (let n = 1; n <= 24; n += 1) {
+    assert.ok(!list?.complete, `${n}`);
+    list = mergeStations(list, some(40), NOBODY, T0 + n * HOUR);
+  }
+  assert.equal(list.complete, true);
+});
+
+test('a network that grows or shrinks sets its new normal within a day', () => {
+  let list = mergeStations(undefined, some(200), NOBODY, T0);
+  let n = 1;
+  const read = (count, times) => {
+    for (let i = 0; i < times; i += 1, n += 1) {
+      list = mergeStations(list, some(count), NOBODY, T0 + n * HOUR);
+    }
+  };
+  read(600, 1);
+  read(250, 1);
+  assert.equal(list.entries.get('s500').missed, 0, '250 is partial once 600 was seen');
+  read(60, 22);
+  assert.equal(list.entries.get('s100').missed, 0);
+  read(60, 1);
+  assert.equal(list.entries.get('s100').missed, 0, '250 is still one of the last 24');
+  read(60, 1);
+  assert.equal(list.entries.get('s100').missed, 1);
+  read(60, 23);
+  assert.equal(list.entries.size, 600);
+  read(60, 1);
+  assert.equal(list.entries.size, 60, 'forgotten at the 25th whole file without it');
+});
+
+test('a list older than 7 days is not used; 2,000 stations at most, the chosen ones first', () => {
+  const list = mergeStations(undefined, some(200), NOBODY, T0);
+  const days = 7 * 24 * HOUR;
+  assert.equal(mergeStations(list, some(5), NOBODY, T0 + days).complete, true);
+  const fresh = mergeStations(list, some(5), NOBODY, T0 + days + 1);
+  assert.deepEqual([fresh.complete, fresh.entries.size, fresh.sizes], [false, 5, [5]]);
+  const known = new Map([['gone', 'Gone']]);
+  let before = list;
+  for (let n = 1; n <= 3; n += 1) before = mergeStations(before, some(200), known, T0 + n * HOUR);
+  const many = mergeStations(before, some(1_950, 1_000), known, T0 + 4 * HOUR);
+  assert.equal(many.entries.size, 2_000);
+  assert.ok(many.entries.has('gone') && many.entries.has('s2949'));
+});
+
+test('a chosen station is followed: removed at the 25th whole file without it, not before', () => {
+  const known = new Map([['gone', 'Gone']]);
+  let list;
+  for (let n = 1; n <= 30; n += 1) {
+    list = mergeStations(list, some(60), known, T0 + n * HOUR);
+    const entry = list.entries.get('gone');
+    assert.deepEqual([entry.code, entry.name, entry.index], ['GONE', 'Gone', null]);
+    assert.equal(isRemoved(entry), n >= 25, `${n}`);
+  }
 });
 
 test('an unreadable position is null, never 0', () => {
   const hour = T0 - 45 * MIN;
   const item = stationItem('P', 'Place', 2, hour).replace(/Location:[^<]*/, 'Location: unknown ');
   const far = stationItem('F', 'Far', 2, hour, { pos: [10, 10] });
-  const entries = parseFeed(LEVELS, rss([item, far]), T0);
-  for (const key of ['p', 'f']) {
+  const odd = (code, from, to) => stationItem(code, code, 2, hour).replace(from, to);
+  const seconds = odd('S', '0.00&quot;N', '61.00&quot;N');
+  const minutes = odd('M', '00&acute;0.00&quot;N', '60&acute;0.00&quot;N');
+  const entries = parseFeed(LEVELS, rss([item, far, seconds, minutes]), T0);
+  for (const key of ['p', 'f', 's', 'm']) {
     assert.deepEqual([entries.get(key).lat, entries.get(key).lon], [null, null]);
   }
   assert.deepEqual(nearest([...entries.values()], { lat: 53, lon: -1 }, 5), []);
@@ -148,6 +291,8 @@ test('a forecast place: name, stable key, days', () => {
   assert.deepEqual(place.days, [2, 2, 3, 3, 2]);
   assert.equal(place.issue, Date.parse('2027-01-06T06:00:00Z'));
   assert.equal(entries.size, 5, 'GREAT_MILL and GREAT MILL are two places');
+  const names = ['GREAT_MILL', 'GREAT MILL', 'TESTFORD'].map((r) => entries.get(placeKey(r)).name);
+  assert.deepEqual(names, ['GREAT_MILL', 'GREAT MILL', 'Testford'], 'two places, two names');
   assert.match(placeKey('GREAT_MILL'), /^great-mill-[0-9a-f]{6}$/);
   assert.notEqual(placeKey('GREAT_MILL'), placeKey('GREAT MILL'));
   // Forever: the key is part of the external ids.
@@ -182,6 +327,14 @@ test('finding a place: code, exact name, words', () => {
   const places = [...parseFeed(FORECAST, forecastFile(T0), T0).values()];
   assert.equal(exactEntry(places, 'Testford').raw, 'TESTFORD');
   assert.equal(exactEntry(places, 'great mill').raw, 'GREAT MILL');
+  assert.equal(exactEntry(places, 'Great_Mill').raw, 'GREAT_MILL');
+  assert.equal(exactEntry(places, 'great-mill'), undefined, 'two places: none at random');
+  const twins = [
+    { key: 'a', name: 'Same' },
+    { key: 'b', name: 'Same' },
+  ];
+  assert.equal(exactEntry(twins, 'same'), undefined);
+  assert.equal(exactEntry(twins, 'b').key, 'b');
 });
 
 test('distances', () => {
@@ -195,6 +348,7 @@ test('the copy of /data: the same entries back, every part checked', () => {
     [FORECAST, forecastFile(T0)],
   ]) {
     const entries = parseFeed(kind, file, T0);
+    if (kind === LEVELS) entries.get('ccc').missed = 7;
     const rows = JSON.parse(JSON.stringify(toRows(kind, entries)));
     assert.deepEqual(fromRows(kind, rows, T0), entries);
     assert.equal(fromRows(kind, 'x', T0).size, 0);

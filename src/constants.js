@@ -48,9 +48,9 @@ export const FEEDS = {
 /** After a good read of the measurements: up to this much more, at random (homes spread out). */
 export const LEVELS_SPREAD = 10 * MINUTE;
 /**
- * An issue of the forecast is dated 06:00 UTC and was online at 04:16 UTC on
- * 2027-01-01. The next one is asked from 05:00 UTC the next day, plus up to 3
- * hours at random (homes spread out).
+ * An issue of the forecast is dated 06:00, UK time ("+0100" in summer), and was
+ * seen online between 04:16 and 05:49 UTC. The next one is asked from 05:00, UK
+ * time, the next day, plus up to 3 hours at random (homes spread out).
  */
 export const FORECAST_NEXT = 23 * HOUR;
 export const FORECAST_SPREAD = 3 * HOUR;
@@ -63,6 +63,30 @@ export const MAX_ERROR_BODY = 64 * 1024;
 export const MAX_ITEMS = 20_000;
 /** An item longer than this is not one of theirs (about 400 characters seen). */
 export const MAX_ITEM_LENGTH = 4_000;
+
+/**
+ * Every night, the file made between 00:37 and 00:57 UTC holds only the few
+ * stations that are late (2 to 16 seen, for 172 to 218 in the other files). A
+ * file is PARTIAL when it holds less than half the stations of the largest of
+ * the last `SIZES_KEPT` files: about a day, so always a whole file among them,
+ * and a network that grows or shrinks sets its new normal within a day. Until
+ * that many files were read, a file under `SMALL_FILE` stations is partial too:
+ * nothing larger may have been seen yet.
+ */
+export const SIZES_KEPT = 24;
+export const SMALL_FILE = 50;
+/**
+ * A station is said to be removed at this many whole files in a row without it:
+ * the reads are at least 60 minutes apart, so 24 hours at least after the first
+ * one. Neither a partial file nor a failed read counts.
+ */
+export const ABSENT_READS = 25;
+/** The list of stations kept: dropped when its last file is older than this. */
+export const LIST_MAX_AGE = 7 * 24 * HOUR;
+/** And never more stations than this (218 on 2027-01-01; under 1 MB in /data). */
+export const LIST_MAX_STATIONS = 2_000;
+/** Unknown wordings of a level told in the log, once each. */
+export const MAX_WORDINGS = 20;
 
 /** At most this many chosen places, per feed. */
 export const MAX_STATIONS = 20;
@@ -83,10 +107,11 @@ export const OUTAGE_FAILURES = 3;
 
 /**
  * A measurement older than this is not current. The source dates it on the
- * hour and puts it online about 40 minutes later; the next one is read up to
- * 70 minutes after: a healthy station stays under 3 hours.
+ * hour and puts it online about 40 minutes later; the next file is read up to
+ * 70 minutes after that: under 3 hours for a station on time, 3 h 48 for the
+ * many that are one hour late.
  */
-export const LEVEL_STALE_AFTER = 3 * HOUR;
+export const LEVEL_STALE_AFTER = 4 * HOUR;
 /** An issue of the forecast older than this is not used (one issue a day). */
 export const FORECAST_STALE_AFTER = 48 * HOUR;
 /**
@@ -108,7 +133,7 @@ export const CONFIG_RETRY_MAX = 30 * MINUTE;
 
 /** /data: an unreadable file is read again after this, one read at a time. */
 export const STORE_RETRY = 10_000;
-/** /data: a state file larger than this is not read. */
+/** /data: a state file (or the list of stations) larger than this is not read. */
 export const MAX_STORE_BYTES = 1024 * 1024;
 /** /data: the same for the copy of a feed (about 450 KB for the forecast). */
 export const MAX_CACHE_BYTES = 4 * 1024 * 1024;

@@ -2,11 +2,11 @@
 // What must survive a restart of the container, in JSON files under /data (the
 // one writable volume):
 //   uk-air-state.json     when each feed was last asked and may be asked again,
-//                         the date of every value already given to Gladys, the
-//                         places that had a value, the last level told to the
-//                         scenes
-//   uk-air-levels.json    a copy of the last good file of each feed, compact
-//   uk-air-forecast.json  (also the list the search reads)
+//                         every value already given to Gladys with its date,
+//                         the places that had a value and their names, the last
+//                         level told to the scenes
+//   uk-air-levels.json    the list of stations (see mergeStations), compact
+//   uk-air-forecast.json  a copy of the last good file of the forecast
 //
 // The files are data from a previous run, not trusted: everything is checked,
 // every number bounded, and nothing of it is ever used as an object key
@@ -19,9 +19,12 @@ import {
   FEEDS,
   FORECAST,
   LEVELS,
+  LIST_MAX_AGE,
+  MAX_ITEMS,
   MAX_STORE_BYTES,
   PAUSE_MAX,
   PLACE,
+  SIZES_KEPT,
   STATION,
   STORE_WRITE_WAIT,
 } from './constants.js';
@@ -166,6 +169,10 @@ export function memoryStore(initial, { status } = {}) {
 
 /** Places remembered, chosen now or before: more are dropped. */
 const MAX_KNOWN = 200;
+/** Names remembered for a place, the last ones. */
+const MAX_NAMES = 5;
+/** A text given to Gladys is not longer than this (70 characters for a summary). */
+const MAX_VALUE = 300;
 
 const time = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
 const pairs = (v, max) =>
@@ -184,19 +191,25 @@ export function emptyState() {
       [LEVELS, emptyPace()],
       [FORECAST, emptyPace()],
     ]),
-    /** feature external id -> date of the last value given to Gladys */
+    /** feature external id -> { at, value }, the last one given to Gladys */
     published: new Map(),
-    /** target id -> name, for every place that had a value once */
+    /** target id -> names, the last one at the end, for every place that had a value once */
     known: new Map(),
-    /** target id -> { at, rank } (station) or { day, today, tomorrow } (forecast) */
+    /** target id -> { at, rank, told } (station) or { day, today, tomorrow } (forecast) */
     alerts: new Map(),
   };
 }
 
+/** `name` is the name of the place now; the ones it had before are kept. */
+export const withName = (names, name) =>
+  [...(names ?? []).filter((n) => n !== name), name].slice(-MAX_NAMES);
+
 /** An alert read back, or null. */
 function alertOf(id, raw) {
   if (id.startsWith(`${STATION}:`)) {
-    return time(raw?.at) && isRank(raw.rank) ? { at: raw.at, rank: raw.rank } : null;
+    return time(raw?.at) && isRank(raw.rank)
+      ? { at: raw.at, rank: raw.rank, told: isRank(raw.told) ? raw.told : raw.rank }
+      : null;
   }
   return isDay(raw?.day) && isRank(raw.today) && isRank(raw.tomorrow)
     ? { day: raw.day, today: raw.today, tomorrow: raw.tomorrow }
@@ -224,18 +237,24 @@ export function loadState(raw, now) {
       });
     }
   }
-  for (const [fid, at] of pairs(raw.published, MAX_KNOWN * 6)) {
+  for (const [fid, last] of pairs(raw.published, MAX_KNOWN * 6)) {
     if (
       typeof fid === 'string' &&
       /^ext:[a-z0-9-]{1,60}:[a-z]{1,10}:[a-z0-9_-]{1,80}:[a-z0-9-]{1,20}$/.test(fid) &&
-      time(at)
+      time(last?.at)
     ) {
-      state.published.set(fid, at);
+      const { at, value } = last;
+      const valid =
+        Number.isFinite(value) || (typeof value === 'string' && value.length <= MAX_VALUE);
+      state.published.set(fid, { at, value: valid ? value : undefined });
     }
   }
-  for (const [id, name] of pairs(raw.known, MAX_KNOWN)) {
-    if (isTargetId(id) && cleanText(name)) {
-      state.known.set(id, cleanText(name));
+  for (const [id, raws] of pairs(raw.known, MAX_KNOWN)) {
+    const names = (Array.isArray(raws) ? raws.slice(-MAX_NAMES) : [])
+      .map((name) => cleanText(name))
+      .filter(Boolean);
+    if (isTargetId(id) && names.length > 0) {
+      state.known.set(id, names);
     }
   }
   for (const [id, alert] of pairs(raw.alerts, MAX_KNOWN)) {
@@ -258,20 +277,35 @@ export const saveState = (state) => ({
 
 // --- The copy of a feed --------------------------------------------------------------
 
-/** `{ entries, lastModified }` -> plain JSON. */
+/** `{ entries, lastModified }`, plus the rest of mergeStations for the stations -> plain JSON. */
 export const saveCopy = (kind, data) => ({
   v: 1,
   lastModified: data.lastModified,
+  ...(kind === LEVELS ? { at: data.at, complete: data.complete, sizes: data.sizes } : {}),
   rows: toRows(kind, data.entries),
 });
 
-/** The copy of a feed read back, or null when it holds nothing usable. */
+/** The copy of a feed read back, or null when it holds nothing usable (or a list too old). */
 export function loadCopy(kind, raw, now) {
   if (!raw || typeof raw !== 'object' || raw.v !== 1) {
     return null;
   }
+  if (kind === LEVELS && !(now - time(raw.at) <= LIST_MAX_AGE)) {
+    return null;
+  }
   const entries = fromRows(kind, raw.rows, now);
-  return [...entries.values()].some(hasValue)
-    ? { entries, lastModified: httpDate(raw.lastModified) }
-    : null;
+  if (![...entries.values()].some(hasValue)) {
+    return null;
+  }
+  const copy = { entries, lastModified: httpDate(raw.lastModified) };
+  return kind === LEVELS
+    ? {
+        ...copy,
+        complete: raw.complete === true,
+        sizes: (Array.isArray(raw.sizes) ? raw.sizes : [])
+          .filter((n) => Number.isInteger(n) && n > 0 && n <= MAX_ITEMS)
+          .slice(-SIZES_KEPT),
+        at: Math.min(raw.at, now),
+      }
+    : copy;
 }

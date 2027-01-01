@@ -43,8 +43,10 @@ test/kit/           copy of gladys-testkit pieces (fake HTTP server, clocks)
   forecast 3 h and only while the new issue is late), whatever happens
   (restart, reconnection, configuration, buttons): monotonic clock, time of the
   next read written to /data before the download.
-- **Strict reading**: any wording that is not the expected one is an unknown
-  value; never a guess, never 0, never a value on the wrong day.
+- **Strict reading**: any line that is not the expected one is an unknown value
+  (only the word of the band may be new: the index gives the level); never a guess, never 0, never a value on the wrong day.
+- **The file of the night is partial**: no name, code, "not found" nor "removed"
+  is decided on it (`mergeStations`, `isComplete`).
 - A failed read publishes nothing, starts no scene and empties nothing.
 - A scene level only moves up once Gladys accepted the event.
 - Stations and forecast places are two lists: never map one to the other.

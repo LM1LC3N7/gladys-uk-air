@@ -67,9 +67,18 @@ export const lastHour = (now) => Math.floor((now - 38 * MIN) / HOUR) * HOUR;
 /** The issue of the forecast online at `now` (dated 06:00, online at 04:16). */
 export const lastIssue = (now) => Math.floor((now - 4 * HOUR - 16 * MIN) / DAY) * DAY + 6 * HOUR;
 
+/** A whole file: these stations, plus 60 others (a file of a few stations is a partial one). */
+export const stationsFile = (now, items, others = 60) =>
+  rss([
+    ...items,
+    ...Array.from({ length: others }, (_, i) =>
+      stationItem(`Z${i}`, `Other ${i}`, 1, lastHour(now)),
+    ),
+  ]);
+
 /** The stations of a healthy source, `index` for the first one. */
 export const levelsFile = (now, index = 2) =>
-  rss([
+  stationsFile(now, [
     stationItem('AAA1', 'Testford Centre', index, lastHour(now), { pos: [53.5, -1.5] }),
     stationItem('BBB', "Newmill St Paul's", 3, lastHour(now), { pos: [55.25, -4.5] }),
     stationItem('CCC', 'Testford Roadside', 1, lastHour(now), { pos: [51.5, 0.25] }),

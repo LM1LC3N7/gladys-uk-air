@@ -68,13 +68,13 @@
   {
     "name": "a feed without a place is read",
     "file": "src/app.js",
-    "from": "return entries.length > 0 || (feed.listWanted && !feed.data);",
+    "from": "return entries.length > 0 || (feed.listWanted && !this.isComplete(feed));",
     "to": "return true;"
   },
   {
     "name": "the list of a search is read for ever",
     "file": "src/app.js",
-    "from": "(feed.listWanted && !feed.data)",
+    "from": "(feed.listWanted && !this.isComplete(feed))",
     "to": "feed.listWanted"
   },
   {
@@ -182,8 +182,8 @@
   {
     "name": "the first level starts a scene",
     "file": "src/app.js",
-    "from": "if (before && rank > before.rank) {",
-    "to": "if (rank > (before?.rank ?? 0)) {"
+    "from": "if (before && rank > (corrected ? before.told : before.rank)) {",
+    "to": "if (rank > ((corrected ? before.told : before?.rank) ?? 0)) {"
   },
   {
     "name": "a refused station event is lost",
@@ -266,8 +266,8 @@
   {
     "name": "band and number may disagree",
     "file": "src/feeds.js",
-    "from": "return band && band.label.toLowerCase() === m[1].toLowerCase() ? index : null;",
-    "to": "return band ? index : null;"
+    "from": "return known === rankOf(index) ? index : null;",
+    "to": "return index;"
   },
   {
     "name": "an index wording with more text",
@@ -394,5 +394,389 @@
     "file": "src/http.js",
     "from": "response.status === 304 && since",
     "to": "response.status === 304"
+  },
+  {
+    "name": "a partial file is a whole one",
+    "file": "src/feeds.js",
+    "from": "    file.size < Math.max(...sizes) / 2 || (sizes.length < SIZES_KEPT && file.size < SMALL_FILE);",
+    "to": "    false;"
+  },
+  {
+    "name": "partial: not compared with the last files",
+    "file": "src/feeds.js",
+    "from": "file.size < Math.max(...sizes) / 2 ||",
+    "to": ""
+  },
+  {
+    "name": "partial: half is partial",
+    "file": "src/feeds.js",
+    "from": "file.size < Math.max(...sizes) / 2",
+    "to": "file.size <= Math.max(...sizes) / 2"
+  },
+  {
+    "name": "a small first file is whole",
+    "file": "src/feeds.js",
+    "from": " || (sizes.length < SIZES_KEPT && file.size < SMALL_FILE)",
+    "to": ""
+  },
+  {
+    "name": "a small network is never whole",
+    "file": "src/feeds.js",
+    "from": "(sizes.length < SIZES_KEPT && file.size < SMALL_FILE)",
+    "to": "file.size < SMALL_FILE"
+  },
+  {
+    "name": "exactly 50 stations is small",
+    "file": "src/feeds.js",
+    "from": "file.size < SMALL_FILE",
+    "to": "file.size <= SMALL_FILE"
+  },
+  {
+    "name": "the sizes are kept for ever",
+    "file": "src/feeds.js",
+    "from": ".slice(-SIZES_KEPT);\n  const partial",
+    "to": ";\n  const partial"
+  },
+  {
+    "name": "an old list is used",
+    "file": "src/feeds.js",
+    "from": "previous && now - previous.at <= LIST_MAX_AGE ? previous",
+    "to": "previous ? previous"
+  },
+  {
+    "name": "a partial file counts as an absence",
+    "file": "src/feeds.js",
+    "from": "(partial ? 0 : 1)",
+    "to": "1"
+  },
+  {
+    "name": "absences are not counted",
+    "file": "src/feeds.js",
+    "from": "(partial ? 0 : 1)",
+    "to": "0"
+  },
+  {
+    "name": "a station is removed one file too soon",
+    "file": "src/feeds.js",
+    "from": "(entry?.missed ?? 0) >= ABSENT_READS",
+    "to": "(entry?.missed ?? 0) >= ABSENT_READS - 1"
+  },
+  {
+    "name": "a station absent is dropped at once",
+    "file": "src/feeds.js",
+    "from": "(missed < ABSENT_READS || known.has(key))",
+    "to": "known.has(key)"
+  },
+  {
+    "name": "a chosen station removed is forgotten",
+    "file": "src/feeds.js",
+    "from": "(missed < ABSENT_READS || known.has(key))",
+    "to": "missed < ABSENT_READS"
+  },
+  {
+    "name": "a list whole becomes incomplete at night",
+    "file": "src/feeds.js",
+    "from": "!partial || before?.complete === true",
+    "to": "!partial"
+  },
+  {
+    "name": "the list of stations grows without end",
+    "file": "src/feeds.js",
+    "from": "all.slice(0, LIST_MAX_STATIONS)",
+    "to": "all"
+  },
+  {
+    "name": "a chosen station is cut from a long list",
+    "file": "src/feeds.js",
+    "from": "(known.has(e.key) ? -1 : (e.missed ?? 0))",
+    "to": "(e.missed ?? 0)"
+  },
+  {
+    "name": "the absences are not kept in /data",
+    "file": "src/feeds.js",
+    "from": "Number.isInteger(missed) && missed > 0",
+    "to": "false"
+  },
+  {
+    "name": "new words are not told",
+    "file": "src/feeds.js",
+    "from": "    onWording(wording);\n",
+    "to": ""
+  },
+  {
+    "name": "new words are unknown",
+    "file": "src/feeds.js",
+    "from": "    onWording(wording);\n    return index;",
+    "to": "    onWording(wording);\n    return null;"
+  },
+  {
+    "name": "the index of a level is not bounded",
+    "file": "src/feeds.js",
+    "from": "  if (!isIndex(index)) {\n    return null;",
+    "to": "  if (Number.isNaN(index)) {\n    return null;"
+  },
+  {
+    "name": "two places under one name",
+    "file": "src/feeds.js",
+    "from": "kind === FORECAST ? tellApart(entries) : entries;\n}\n\n/** The station",
+    "to": "entries;\n}\n\n/** The station"
+  },
+  {
+    "name": "two places under one name, from /data",
+    "file": "src/feeds.js",
+    "from": "kind === FORECAST ? tellApart(entries) : entries;\n}\n\n// --- Finding",
+    "to": "entries;\n}\n\n// --- Finding"
+  },
+  {
+    "name": "one of two places at random",
+    "file": "src/feeds.js",
+    "from": "if (found.length === 1) {",
+    "to": "if (found.length >= 1) {"
+  },
+  {
+    "name": "former names not exact",
+    "file": "src/feeds.js",
+    "from": "[e.raw ?? e.name, ...(e.former ?? [])].some((n) => n.toLowerCase() === lower)",
+    "to": "(e.raw ?? e.name).toLowerCase() === lower"
+  },
+  {
+    "name": "former names forgotten",
+    "file": "src/feeds.js",
+    "from": "[e.name, ...(e.former ?? [])];",
+    "to": "[e.name];"
+  },
+  {
+    "name": "another sentence of the forecast is read",
+    "file": "src/feeds.js",
+    "from": "(dated && expected && readDays",
+    "to": "(dated && readDays"
+  },
+  {
+    "name": "a second item of a station replaces the first",
+    "file": "src/feeds.js",
+    "from": "if (entry && !hasValue(entries.get(entry.key))) {",
+    "to": "if (entry) {"
+  },
+  {
+    "name": "a second item of a station is ignored",
+    "file": "src/feeds.js",
+    "from": "if (entry && !hasValue(entries.get(entry.key))) {",
+    "to": "if (entry && !entries.has(entry.key)) {"
+  },
+  {
+    "name": "an item of any length",
+    "file": "src/feeds.js",
+    "from": "end - start <= MAX_ITEM_LENGTH ?",
+    "to": "true ?"
+  },
+  {
+    "name": "seconds over 60 in a position",
+    "file": "src/feeds.js",
+    "from": " && Number(s) <= 60",
+    "to": ""
+  },
+  {
+    "name": "minutes over 59 in a position",
+    "file": "src/feeds.js",
+    "from": "Number(min) < 60 && ",
+    "to": ""
+  },
+  {
+    "name": "a measurement far ahead",
+    "file": "src/feeds.js",
+    "from": "believable(time, now, LEVEL_FUTURE);\n  return",
+    "to": "believable(time, now, Infinity);\n  return"
+  },
+  {
+    "name": "a forecast far ahead",
+    "file": "src/feeds.js",
+    "from": "believable(issue, now, FORECAST_FUTURE);\n  const expected",
+    "to": "believable(issue, now, Infinity);\n  const expected"
+  },
+  {
+    "name": "names decided on a partial list",
+    "file": "src/app.js",
+    "from": "Boolean(feed.data) && (feed.kind === FORECAST || feed.data.complete)",
+    "to": "Boolean(feed.data)"
+  },
+  {
+    "name": "a removed station is still proposed",
+    "file": "src/app.js",
+    "from": ".filter((e) => !isRemoved(e))",
+    "to": ""
+  },
+  {
+    "name": "words among the remembered places",
+    "file": "src/app.js",
+    "from": "this.isComplete(this.feeds.get(kind)) ? searchEntries(choices, part) : []",
+    "to": "searchEntries(choices, part)"
+  },
+  {
+    "name": "the former names not attached",
+    "file": "src/app.js",
+    "from": ", former: names }",
+    "to": " }"
+  },
+  {
+    "name": "the former names of /data replaced",
+    "file": "src/app.js",
+    "from": "names.reduce(withName, kept.known.get(id))",
+    "to": "names"
+  },
+  {
+    "name": "the whole list of /data ignored after a partial file",
+    "file": "src/app.js",
+    "from": "} else if (copy && !this.isComplete(feed)) {",
+    "to": "} else if (false) {"
+  },
+  {
+    "name": "the incomplete list not said",
+    "file": "src/app.js",
+    "from": "for (const feed of notRead.filter((f) => f.data)) {",
+    "to": "for (const feed of []) {"
+  },
+  {
+    "name": "not found, said on a partial list",
+    "file": "src/app.js",
+    "from": "this.unresolved.filter((u) => this.isComplete(this.feeds.get(u.kind)))",
+    "to": "this.unresolved.filter((u) => this.feeds.get(u.kind).data)"
+  },
+  {
+    "name": "a station absent once is said removed",
+    "file": "src/app.js",
+    "from": "t.type === STATION ? isRemoved(this.entryOf(t)) : !this.entryOf(t)",
+    "to": "(this.entryOf(t)?.missed ?? 1) > 0"
+  },
+  {
+    "name": "new words told at each read",
+    "file": "src/app.js",
+    "from": "!this.wordings.has(wording) && ",
+    "to": ""
+  },
+  {
+    "name": "new words told without end",
+    "file": "src/app.js",
+    "from": " && this.wordings.size < MAX_WORDINGS",
+    "to": ""
+  },
+  {
+    "name": "a corrected value is not published",
+    "file": "src/app.js",
+    "from": "time > previous || given !== last.value",
+    "to": "time > previous"
+  },
+  {
+    "name": "an older measurement is published",
+    "file": "src/app.js",
+    "from": "time < previous || (live",
+    "to": "(live"
+  },
+  {
+    "name": "an older measurement starts a scene",
+    "file": "src/app.js",
+    "from": " || entry.time < before?.at) {",
+    "to": ") {"
+  },
+  {
+    "name": "a corrected index starts the scene twice",
+    "file": "src/app.js",
+    "from": "(corrected ? before.told : before.rank)",
+    "to": "before.rank"
+  },
+  {
+    "name": "the level told is forgotten at a correction",
+    "file": "src/app.js",
+    "from": "corrected ? Math.max(before.told, rank) : rank",
+    "to": "rank"
+  },
+  {
+    "name": "a level told holds the next hour",
+    "file": "src/app.js",
+    "from": "(corrected ? before.told : before.rank)",
+    "to": "before.told"
+  },
+  {
+    "name": "a level told never comes down",
+    "file": "src/app.js",
+    "from": "corrected ? Math.max(before.told, rank) : rank",
+    "to": "Math.max(before?.told ?? 0, rank)"
+  },
+  {
+    "name": "a read after stop()",
+    "file": "src/app.js",
+    "from": "        generation === this.generation &&\n        !this.closed &&",
+    "to": "        !this.closed &&"
+  },
+  {
+    "name": "a read once closed",
+    "file": "src/app.js",
+    "from": "        generation === this.generation &&\n        !this.closed &&",
+    "to": "        generation === this.generation &&"
+  },
+  {
+    "name": "the ticks queue up",
+    "file": "src/app.js",
+    "from": "if (!this.queuedTick) {",
+    "to": "if (true) {"
+  },
+  {
+    "name": "Scan publishes nothing",
+    "file": "src/app.js",
+    "from": "if (!force && key === this.lastDiscovered) {",
+    "to": "if (key === this.lastDiscovered) {"
+  },
+  {
+    "name": "the devices published at each tick",
+    "file": "src/app.js",
+    "from": "if (!force && key === this.lastDiscovered) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "/data goes on loading once closed",
+    "file": "src/app.js",
+    "from": "    this.storeLoading = false;\n    if (this.closed) {",
+    "to": "    this.storeLoading = false;\n    if (false) {"
+  },
+  {
+    "name": "an old list read from /data",
+    "file": "src/store.js",
+    "from": "!(now - time(raw.at) <= LIST_MAX_AGE)",
+    "to": "false"
+  },
+  {
+    "name": "a list of /data without a date",
+    "file": "src/store.js",
+    "from": "!(now - time(raw.at) <= LIST_MAX_AGE)",
+    "to": "now - raw.at > LIST_MAX_AGE"
+  },
+  {
+    "name": "any size read from /data",
+    "file": "src/store.js",
+    "from": "Number.isInteger(n) && n > 0 && n <= MAX_ITEMS",
+    "to": "true"
+  },
+  {
+    "name": "the completeness of /data ignored",
+    "file": "src/store.js",
+    "from": "complete: raw.complete === true",
+    "to": "complete: true"
+  },
+  {
+    "name": "names without end",
+    "file": "src/store.js",
+    "from": "[...(names ?? []).filter((n) => n !== name), name].slice(-MAX_NAMES)",
+    "to": "[...(names ?? []).filter((n) => n !== name), name]"
+  },
+  {
+    "name": "a level told under /data ignored",
+    "file": "src/store.js",
+    "from": "isRank(raw.told) ? raw.told : raw.rank",
+    "to": "raw.rank"
+  },
+  {
+    "name": "a measurement is current for 3 hours",
+    "file": "src/constants.js",
+    "from": "LEVEL_STALE_AFTER = 4 * HOUR",
+    "to": "LEVEL_STALE_AFTER = 3 * HOUR"
   }
 ]
